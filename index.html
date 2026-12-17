@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b12" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <title>PARTY BY AKSHIT — Auto-DJ &amp; Music Player</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=32" />
+</head>
+<body data-theme="cyber-neon">
+  <!-- Subtle ambient glow -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+  </div>
+
+  <!-- Start Auth Gate (Sign In / Sign Up + Top-Left Small Owner Option) -->
+  <section class="auth-screen" id="authScreen">
+    <button type="button" class="owner-corner-btn" id="authTabOwner">Owner</button>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo playing">
+          <span class="eq-bar"></span>
+          <span class="eq-bar"></span>
+          <span class="eq-bar"></span>
+        </div>
+        <h1>PARTY BY AKSHIT</h1>
+        <p>Sign in or create an account to save your playlists, songs &amp; DJ settings across all devices.</p>
+      </div>
+
+      <div class="auth-tabs" role="tablist" id="authTabsBar">
+        <button type="button" class="auth-tab active" id="authTabLogin">Sign In</button>
+        <button type="button" class="auth-tab" id="authTabSignup">Sign Up</button>
+      </div>
+
+      <form id="authForm" class="auth-form">
+        <label class="field-block" id="authUserField">
+          <span>Username</span>
+          <input type="text" id="authUsernameInput" placeholder="e.g. rahul" autocomplete="username" required />
+        </label>
+        <label class="field-block">
+          <span id="authPassLabel">Password</span>
+          <input type="password" id="authPasswordInput" placeholder="At least 6 characters" autocomplete="current-password" required minlength="6" />
+        </label>
+        <div class="auth-error" id="authErrorMsg" hidden></div>
+        <button type="submit" class="btn btn-primary auth-submit-btn" id="authSubmitBtn">Sign In</button>
+      </form>
+      <div class="owner-lock-note" id="ownerLockNote" hidden>Private Mode: Locked to Owner Only</div>
+    </div>
+  </section>
+
+  <!-- Main App Shell (Shown After Sign In) -->
+  <div id="appShell" hidden>
+  <!-- Hidden Dual YouTube Players for Smooth Auto-DJ Crossfading -->
+  <div id="ytDecksMount" aria-hidden="true"></div>
+
+  <!-- Clean Top Bar with Center Search -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandPulse">
+        <span class="eq-bar"></span>
+        <span class="eq-bar"></span>
+        <span class="eq-bar"></span>
+      </div>
+      <h1 id="partyTitleDisplay">PARTY BY AKSHIT</h1>
+    </div>
+
+    <!-- Center Top Song Search + Spotify Home Icon -->
+    <div class="topbar-center-group">
+      <button type="button" class="sp-home-btn active" id="homeBtn" title="Home">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12.5 3.247a1 1 0 0 0-1 0L4 7.577V20h4.5v-6a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6H20V7.577l-7.5-4.33zm-2-1.732a3 3 0 0 1 3 0l7.5 4.33a2 2 0 0 1 1 1.732V21a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-6h-3v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7.577a2 2 0 0 1 1-1.732l7.5-4.33z"/></svg>
+      </button>
+      <div class="topbar-search-wrap">
+        <form id="onlineSearchForm" class="online-search-form">
+          <input type="search" id="onlineSearchInput" placeholder="What do you want to play? (Haryanvi, Hindi, Punjabi...)" />
+          <button type="submit" class="btn btn-primary btn-sm">Find</button>
+        </form>
+        <div class="search-results-drawer" id="searchResultsDrawer" hidden>
+          <div class="sr-head">
+            <span id="srStatusLabel">Search Results</span>
+            <button type="button" class="sr-close" id="closeSearchResultsBtn">&times;</button>
+          </div>
+          <div class="sr-list" id="searchResultsList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="mode-pill-group" role="group" aria-label="Playback Mode">
+        <button class="mode-pill active" id="modeHookBtn" data-mode="hook">
+          Auto-DJ Mix
+        </button>
+        <button class="mode-pill" id="modeFullBtn" data-mode="full">
+          Play Full Music
+        </button>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-sm" id="openAddMusicBtn">+ Link</button>
+        <div class="profile-menu-wrap" id="profileMenuWrap">
+          <button type="button" class="user-chip-btn" id="openAccountChip" aria-haspopup="true" aria-expanded="false">
+            <span class="user-chip-avatar" id="topUserAvatar">A</span>
+            <span class="user-chip-name" id="topUserName">Account</span>
+            <span class="user-chip-caret">▾</span>
+          </button>
+          <div class="profile-dropdown" id="profileDropdownMenu" role="menu">
+            <button type="button" class="pd-item" id="menuProfileBtn" role="menuitem">👤 Profile</button>
+            <button type="button" class="pd-item" id="menuSettingsBtn" role="menuitem">⚙️ Settings</button>
+            <div class="pd-divider"></div>
+            <button type="button" class="pd-item pd-danger" id="menuSignOutBtn" role="menuitem">🚪 Sign Out</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Clean 3-Zone Spotify Desktop Workspace -->
+  <main class="app-layout">
+    <!-- Left Vertical Sidebar: Your Library -->
+    <aside class="playlists-sidebar">
+      <div class="sidebar-head">
+        <span>Your Library</span>
+        <div class="sidebar-head-actions">
+          <button type="button" class="btn-transfer-mini" id="openTransferBtn" title="Transfer playlists from Spotify, YouTube Music, Gaana, Apple Music &amp; more">⇄ Transfer</button>
+          <button class="btn-icon" id="newCrateBtn" title="Create new playlist">+</button>
+        </div>
+      </div>
+      <div class="lib-filter-pills" id="libFilterPills">
+        <button type="button" class="lib-chip active" data-libfilter="all">Playlists</button>
+        <button type="button" class="lib-chip" data-libfilter="presets">Presets</button>
+        <button type="button" class="lib-chip" data-libfilter="custom">Custom</button>
+      </div>
+      <div class="vertical-playlist-list" id="cratesList"></div>
+    </aside>
+
+    <!-- Center: Spotify Home Showcase OR Opened Playlist Songs -->
+    <section class="library-card">
+      <!-- Home Dashboard View -->
+      <div id="homeDashboardView" class="home-dashboard-view">
+        <div class="home-chip-bar" id="homeChipBar">
+          <button type="button" class="home-chip active" data-homechip="all">All</button>
+          <button type="button" class="home-chip" data-homechip="crate_haryanvi">Haryanvi</button>
+          <button type="button" class="home-chip" data-homechip="crate_hindi">Hindi</button>
+          <button type="button" class="home-chip" data-homechip="crate_punjabi">Punjabi</button>
+          <button type="button" class="home-chip" data-homechip="crate_english">English</button>
+        </div>
+
+        <div class="home-quick-grid" id="homeQuickGrid"></div>
+
+        <div class="home-section">
+          <div class="home-sec-head">
+            <div>
+              <span class="home-sec-eyebrow">Made For</span>
+              <h2 id="madeForUserHeading">Akshit</h2>
+            </div>
+            <button type="button" class="link-btn" id="homeShowAllMixesBtn">Open Library</button>
+          </div>
+          <div class="home-cards-row" id="homeDailyMixGrid"></div>
+        </div>
+
+        <div class="home-section">
+          <div class="home-sec-head">
+            <div>
+              <h2>Jump back in</h2>
+            </div>
+            <button type="button" class="link-btn" id="homeShowAllSongsBtn">Show all</button>
+          </div>
+          <div class="home-cards-row" id="homeJumpGrid"></div>
+        </div>
+      </div>
+
+      <!-- Opened Playlist Detail View -->
+      <div id="playlistDetailView" class="playlist-detail-view" hidden>
+        <div class="opened-playlist-bar">
+          <div class="opened-playlist-left">
+            <button type="button" class="sp-back-home-btn" id="backToHomeBtn" title="Back to Home">← Home</button>
+            <div class="opened-playlist-cover" id="openedPlaylistCover">🎵</div>
+            <div class="opened-playlist-meta">
+              <span class="playlist-type-label">PLAYLIST</span>
+              <strong id="openedPlaylistTitle">🔥 Haryanvi</strong>
+              <span class="playlist-song-count" id="libCount">0 songs</span>
+            </div>
+          </div>
+          <div class="opened-playlist-actions">
+            <button type="button" class="sp-green-play-btn" id="playActivePlaylistBtn" title="Play Playlist">▶</button>
+            <button class="link-btn danger-link" id="deleteActivePlaylistBtn" hidden>Delete</button>
+          </div>
+        </div>
+
+        <!-- Track List -->
+        <div class="track-list" id="trackListContainer"></div>
+      </div>
+
+      <!-- Mobile / Explore Search View (Spotify Search Layout) -->
+      <div id="searchBrowseView" class="search-browse-view" hidden>
+        <div class="sb-top-head">
+          <h2>Search</h2>
+          <span class="sb-sub-hint">Songs &amp; Music Only</span>
+        </div>
+
+        <form id="mobSearchForm" class="sb-search-bar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" class="sb-search-icon"><path d="M10.533 1.27893C5.35215 1.27893 1.12598 5.41887 1.12598 10.5579C1.12598 15.697 5.35215 19.8369 10.533 19.8369C12.767 19.8369 14.8235 19.0671 16.4402 17.7794L20.7929 22.132C21.1834 22.5226 21.8166 22.5226 22.2071 22.132C22.5976 21.7415 22.5976 21.1083 22.2071 20.7178L17.8634 16.3741C19.1616 14.7849 19.94 12.7634 19.94 10.5579C19.94 5.41887 15.7138 1.27893 10.533 1.27893ZM3.12598 10.5579C3.12598 6.55226 6.42768 3.27893 10.533 3.27893C14.6383 3.27893 17.94 6.55226 17.94 10.5579C17.94 14.5636 14.6383 17.8369 10.533 17.8369C6.42768 17.8369 3.12598 14.5636 3.12598 10.5579Z"/></svg>
+          <input type="search" id="mobSearchInput" placeholder="What do you want to listen to?" />
+          <button type="submit" class="sb-go-btn">Go</button>
+        </form>
+
+        <div id="mobSearchResultsWrap" class="sb-results-wrap" hidden>
+          <div class="sb-results-head">
+            <span id="mobSearchStatusLabel">Songs</span>
+            <button type="button" class="link-btn" id="mobSearchClearBtn">Clear</button>
+          </div>
+          <div id="mobSearchResultsList" class="sr-list sb-results-list"></div>
+        </div>
+
+        <div id="sbExploreSections" class="sb-explore-sections">
+          <div class="sb-top-cat-grid" id="searchTopCatGrid"></div>
+
+          <div class="sb-section">
+            <h3>Discover something new</h3>
+            <div class="sb-discover-row" id="discoverVibeRow"></div>
+          </div>
+
+          <div class="sb-section">
+            <h3>Browse all</h3>
+            <div class="sb-browse-grid" id="browseGenreGrid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Extreme Right: Spotify Now Playing Vertical Inspector -->
+    <aside class="player-card">
+      <div class="np-panel-top">
+        <span class="np-panel-crate" id="npPanelCrate">Now Playing</span>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="status-pill" id="mixCountdownBadge">
+            <span class="pulse-dot"></span>
+            <span id="mixCountdownText">AUTO-DJ READY</span>
+          </span>
+          <button type="button" class="mob-close-sheet-btn" id="mobClosePlayerSheetBtn" aria-label="Close Player">&times;</button>
+        </div>
+      </div>
+
+      <!-- Mode Helper Strip -->
+      <div class="mode-strip" id="modeStrip">
+        <div id="autoModeInfo" class="mode-strip-row">
+          <span class="mode-hint">Auto-DJ Hook Mode • Seamless Blend</span>
+        </div>
+        <div id="fullModeInfo" class="mode-strip-row" hidden>
+          <span class="status-pill status-full">FULL SONG MODE</span>
+          <label class="toggle-chip">
+            <input type="checkbox" id="fullAutoContinueToggle" />
+            <span>Auto-next</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Large Cover Artwork & Song Details -->
+      <div class="now-playing-stage">
+        <canvas id="clubVisualizerCanvas" width="800" height="240"></canvas>
+
+        <div class="np-content">
+          <div class="np-art" id="npArtBox">
+            <span id="npArtFallback">♫</span>
+          </div>
+          <div class="np-details">
+            <div class="np-title" id="deckATitle">Pick a song &amp; press Play</div>
+            <div class="np-artist" id="deckAArtist">Haryanvi, Hindi, Punjabi &amp; English ready</div>
+            <div class="np-tags">
+              <span class="tag-pill" id="activeModeTag">AUTO-DJ</span>
+              <span class="tag-pill" id="deckABpm">-- BPM</span>
+              <span class="tag-pill" id="deckATime">0:00 / 0:00</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Spotify-Style Stacked Info Cards -->
+      <div class="np-info-card">
+        <div class="np-info-head">
+          <span>Up Next in Mix</span>
+          <button class="link-btn" id="editCurrentHookBtn" title="Customize hook start/end for current song">Edit Hook</button>
+        </div>
+        <div class="np-next-song" id="deckBTitle">Auto-selected from playlist</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Hidden file inputs for optional local files -->
+  <input type="file" id="fileInput" accept="audio/*" multiple hidden />
+
+  <!-- Modal: Add Song by Link or Local File -->
+  <dialog class="modal" id="addMusicModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Add Custom Song</h2>
+        <button class="modal-close" data-close="addMusicModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="addUrlForm" class="url-form">
+          <label class="field-block">
+            <span>Paste YouTube Link or Direct Audio URL</span>
+            <input type="url" id="audioUrlInput" placeholder="https://www.youtube.com/watch?v=..." required />
+          </label>
+          <div class="url-meta-row">
+            <input type="text" id="audioUrlTitle" placeholder="Song Title (auto-fills)" />
+            <select id="audioUrlEnergy">
+              <option value="warmup">Warming Up</option>
+              <option value="peak" selected>Peak</option>
+              <option value="banger">Only Bangers</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary">Add Song</button>
+        </form>
+
+        <div class="divider-label">OR</div>
+        <div class="row-actions">
+          <button class="btn btn-ghost" id="modalPickFilesBtn" style="flex:1">Upload Local MP3 / WAV</button>
+          <button class="btn btn-ghost" id="restoreDemosBtn" style="flex:1">Restore Starter Songs</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="addModalTransferBtn" style="width:100%;">⇄ Transfer Playlist from Spotify, YT Music, Gaana...</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Transfer Songs from Other Music Platforms -->
+  <dialog class="modal" id="transferMusicModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2>Transfer Songs &amp; Playlists</h2>
+        <button class="modal-close" data-close="transferMusicModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="platform-pills">
+          <span class="plat-pill">Spotify</span>
+          <span class="plat-pill">YouTube Music</span>
+          <span class="plat-pill">Gaana</span>
+          <span class="plat-pill">Apple Music</span>
+          <span class="plat-pill">JioSaavn</span>
+          <span class="plat-pill">CSV / Song List</span>
+        </div>
+
+        <div class="tab-switch">
+          <button type="button" class="tab-btn active" id="transferTabLink">Paste Playlist Link</button>
+          <button type="button" class="tab-btn" id="transferTabText">Paste Song List / CSV</button>
+        </div>
+
+        <div id="transferLinkPane" class="transfer-pane">
+          <form id="transferLinkForm" class="transfer-url-row">
+            <input type="url" id="transferUrlInput" placeholder="https://open.spotify.com/playlist/... or YT Music / Gaana / Apple Music link" required />
+            <button type="submit" class="btn btn-primary btn-sm" id="transferFetchUrlBtn">Load Songs</button>
+          </form>
+          <div class="transfer-hint">Tip: Make sure the playlist is set to <strong>Public</strong> on Spotify / YouTube Music / Gaana so we can read its tracklist.</div>
+        </div>
+
+        <div id="transferTextPane" class="transfer-pane" hidden>
+          <textarea id="transferTextInput" class="transfer-textarea" rows="4" placeholder="Paste one song per line, e.g.&#10;Russian Bandana - Dhanda Nyoliwala&#10;Tauba Tauba - Karan Aujla&#10;2 Khatole - Masoom Sharma"></textarea>
+          <div class="row-actions" style="justify-content:space-between; flex-wrap:wrap; margin-top:8px;">
+            <div class="row-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="transferPickFileBtn">Upload CSV / TXT / M3U</button>
+              <input type="file" id="transferFileInput" accept=".csv,.txt,.m3u,.m3u8,text/csv,text/plain" hidden />
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="transferParseTextBtn">Load Song List</button>
+          </div>
+        </div>
+
+        <div class="auth-error" id="transferStatusMsg" hidden></div>
+
+        <div id="transferPreviewSection" class="transfer-preview-section" hidden>
+          <div class="transfer-dest-grid">
+            <label class="field-block">
+              <span>Save Into Playlist</span>
+              <select id="transferTargetCrateSelect">
+                <option value="__new__">+ Create New Playlist</option>
+              </select>
+            </label>
+            <label class="field-block" id="transferNewNameWrap">
+              <span>New Playlist Name</span>
+              <input type="text" id="transferPlaylistNameInput" maxlength="40" placeholder="Imported Playlist" />
+            </label>
+          </div>
+
+          <div class="transfer-list-bar">
+            <span id="transferDetectedBadge">0 songs ready</span>
+            <button type="button" class="link-btn" id="transferToggleAllBtn">Deselect All</button>
+          </div>
+
+          <div id="transferSongsList" class="transfer-preview-list"></div>
+
+          <div id="transferProgressWrap" class="transfer-progress-wrap" hidden>
+            <div class="transfer-progress-label" id="transferProgressLabel">Matching songs...</div>
+            <div class="transfer-progress-bar">
+              <div class="transfer-progress-fill" id="transferProgressFill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="transferMusicModal">Cancel</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-primary" id="transferStartBtn" disabled>Transfer Selected Songs</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: DJ Settings & Customizer (All advanced tweaks tucked neatly here) -->
+  <dialog class="modal" id="customizerModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>DJ Settings &amp; Customize</h2>
+        <button class="modal-close" data-close="customizerModal">&times;</button>
+      </div>
+      <div class="modal-body customizer-body">
+        <div class="settings-grid">
+          <label class="field-block">
+            <span>DJ Transition Style</span>
+            <select id="quickTransitionSelect">
+              <option value="bass-swap">Bass Swap (Club)</option>
+              <option value="crossfade">Smooth Crossfade</option>
+              <option value="filter-sweep">Filter Sweep</option>
+              <option value="echo-drop">Echo Tail Drop</option>
+              <option value="hard-cut">Beat Slam Cut</option>
+            </select>
+          </label>
+
+          <label class="field-block">
+            <span>Crossfade Blend: <strong id="quickCrossfadeVal">6s</strong></span>
+            <input type="range" id="quickCrossfadeRange" min="1" max="12" step="1" value="6" />
+          </label>
+
+          <label class="field-block">
+            <span>Hook Play Length: <strong id="quickHookLenVal">35s</strong></span>
+            <input type="range" id="quickHookLenRange" min="15" max="90" step="5" value="35" />
+          </label>
+
+          <label class="field-block">
+            <span>Energy Filter</span>
+            <select id="energyFilterSelect">
+              <option value="all">All Vibes</option>
+              <option value="warmup">Warming Up Only</option>
+              <option value="peak">Peak Party Only</option>
+              <option value="banger">Only Bangers</option>
+              <option value="journey">Dynamic Set (Warmup → Bangers)</option>
+            </select>
+          </label>
+
+          <label class="field-block">
+            <span>Visualizer Style</span>
+            <select id="custVisualizerStyle">
+              <option value="bars">Club Spectrum Bars</option>
+              <option value="pulse">Bass Pulse</option>
+              <option value="wave">Neon Wave</option>
+              <option value="minimal">Clean Minimal</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row-actions" style="flex-wrap:wrap">
+          <label class="toggle-chip">
+            <input type="checkbox" id="bpmMatchToggle" checked />
+            <span>Smart BPM Order</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="shuffleToggle" checked />
+            <span>Auto-Shuffle</span>
+          </label>
+        </div>
+
+        <div class="field-block">
+          <span>Color Theme</span>
+          <div class="theme-grid" id="themeSelector">
+            <button class="theme-swatch active" data-theme="cyber-neon">Cyber Neon</button>
+            <button class="theme-swatch" data-theme="acid-rave">Acid Rave</button>
+            <button class="theme-swatch" data-theme="sunset-rooftop">Sunset</button>
+            <button class="theme-swatch" data-theme="velvet-gold">Velvet Gold</button>
+          </div>
+        </div>
+
+        <!-- Owner Access & Security Controls (Visible to Owner Only) -->
+        <div class="owner-panel" id="ownerControlsSection" hidden>
+          <div class="owner-panel-title">Owner Access &amp; Lock</div>
+          <label class="toggle-chip">
+            <input type="checkbox" id="ownerOnlyToggle" />
+            <span>Lock app to Owner only (block all other users)</span>
+          </label>
+          <div class="row-actions">
+            <input type="text" id="ownerKeyInput" placeholder="Owner Passcode (6+ chars)" style="flex:1; background:rgba(8,10,16,0.85); border:1px solid var(--border); color:var(--text-main); border-radius:8px; padding:7px 10px; font-size:0.82rem;" />
+            <button type="button" class="btn btn-ghost btn-sm" id="saveOwnerKeyBtn">Save Key</button>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="copyOwnerLinkBtn">Copy 1-Tap Phone Owner Link</button>
+
+          <div class="owner-accounts-box" id="ownerAccountsPanel">
+            <div class="owner-accounts-head">
+              <div class="owner-accounts-title-wrap">
+                <span class="owner-panel-title" style="margin:0;">Registered Accounts</span>
+                <span class="owner-total-badge" id="ownerTotalAccountsBadge">0 Total</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="refreshOwnerAccountsBtn">Refresh</button>
+            </div>
+            <div class="owner-accounts-sub" id="ownerAccountsBreakdown">Loading synced Web &amp; APK accounts...</div>
+            <div class="owner-accounts-list" id="ownerAccountsList"></div>
+          </div>
+        </div>
+
+        <div class="row-actions" style="flex-wrap:wrap">
+          <a href="/PARTY-BY-AKSHIT.apk" download="PARTY-BY-AKSHIT.apk" class="btn btn-primary" style="text-decoration:none; width:100%;">
+            Download Android App (.apk)
+          </a>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-primary" data-close="customizerModal">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: My Profile (Opened from Profile Dropdown) -->
+  <dialog class="modal" id="profileModal">
+    <div class="modal-card modal-compact">
+      <div class="modal-head">
+        <h2>My Profile</h2>
+        <button class="modal-close" data-close="profileModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="acct-profile-row">
+          <div class="acct-avatar-preview" id="acctAvatarPreview">A</div>
+          <div class="acct-avatar-actions">
+            <div class="acct-id-row">
+              <span>Account ID: <strong id="acctIdBadge">PBA-1001</strong></span>
+              <span class="acct-handle" id="acctHandleBadge">@akshit</span>
+            </div>
+            <div class="row-actions">
+              <label class="btn btn-ghost btn-sm" style="cursor:pointer;">
+                Upload Image
+                <input type="file" id="acctAvatarInput" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn btn-ghost btn-sm" id="acctRemoveAvatarBtn">Remove</button>
+            </div>
+          </div>
+        </div>
+        <div class="settings-grid">
+          <label class="field-block">
+            <span>Your Name</span>
+            <input type="text" id="acctDisplayNameInput" placeholder="Your display name" maxlength="40" />
+          </label>
+          <label class="field-block">
+            <span>Bio / Vibe</span>
+            <input type="text" id="acctBioInput" placeholder="e.g. Haryanvi DJ Lover" maxlength="120" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-danger btn-sm" id="modalSignOutBtn">Sign Out (<span id="accountUsernameLabel">@user</span>)</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-primary btn-sm" id="saveAccountProfileBtn">Save Profile</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Track Hook & Playlist Editor -->
+  <dialog class="modal" id="trackEditorModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2>Customize Song</h2>
+        <button class="modal-close" data-close="trackEditorModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="editor-meta-grid">
+          <label>Title <input type="text" id="editTitleInput" /></label>
+          <label>Artist <input type="text" id="editArtistInput" /></label>
+          <label>BPM <input type="number" id="editBpmInput" min="50" max="220" /></label>
+          <label>Energy Vibe
+            <select id="editEnergySelect">
+              <option value="warmup">Warming Up</option>
+              <option value="peak">Peak</option>
+              <option value="banger">Only Bangers</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="editor-waveform-section">
+          <div class="editor-wf-top">
+            <span>Click waveform to set <strong>Hook Start</strong></span>
+            <button class="btn btn-sm" id="previewHookBtn">▶ Preview Hook</button>
+          </div>
+          <canvas id="editorWaveformCanvas" width="720" height="90"></canvas>
+          <div class="hook-sliders">
+            <label>Hook Start: <strong id="editHookStartLabel">0:00</strong>
+              <input type="range" id="editHookStartRange" min="0" max="100" step="1" />
+            </label>
+            <label>Hook End: <strong id="editHookEndLabel">0:40</strong>
+              <input type="range" id="editHookEndRange" min="0" max="100" step="1" />
+            </label>
+          </div>
+        </div>
+
+        <label class="toggle-chip">
+          <input type="checkbox" id="editPlayFullDefault" />
+          <span>Always play this song in full</span>
+        </label>
+        <div class="crate-assign" id="editCrateCheckboxes"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-danger" id="deleteTrackBtn">Delete</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="trackEditorModal">Cancel</button>
+        <button class="btn btn-primary" id="saveTrackEditsBtn">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Spotify-Style Create Playlist -->
+  <dialog class="modal" id="createPlaylistModal">
+    <div class="modal-card modal-compact">
+      <div class="modal-head">
+        <h2>Create Playlist</h2>
+        <button class="modal-close" data-close="createPlaylistModal">&times;</button>
+      </div>
+      <form id="createPlaylistForm" class="modal-body">
+        <label class="field-block">
+          <span>Playlist Name</span>
+          <input type="text" id="newPlaylistNameInput" placeholder="e.g. Haryanvi Car Bass, Late Night..." maxlength="40" required />
+        </label>
+        <div class="field-block">
+          <span>Pick Icon</span>
+          <div class="emoji-picker" id="playlistEmojiPicker">
+            <button type="button" class="emoji-opt active" data-emoji="🎵">🎵</button>
+            <button type="button" class="emoji-opt" data-emoji="🔥">🔥</button>
+            <button type="button" class="emoji-opt" data-emoji="🚗">🚗</button>
+            <button type="button" class="emoji-opt" data-emoji="🎉">🎉</button>
+            <button type="button" class="emoji-opt" data-emoji="💪">💪</button>
+            <button type="button" class="emoji-opt" data-emoji="🌙">🌙</button>
+            <button type="button" class="emoji-opt" data-emoji="❤️">❤️</button>
+            <button type="button" class="emoji-opt" data-emoji="⚡">⚡</button>
+          </div>
+        </div>
+        <div class="modal-foot" style="padding:12px 0 0; border:none;">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost" data-close="createPlaylistModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Modal: Spotify-Style Add to Playlist Picker -->
+  <dialog class="modal" id="addToPlaylistModal">
+    <div class="modal-card modal-compact">
+      <div class="modal-head">
+        <h2>Add to Playlist</h2>
+        <button class="modal-close" data-close="addToPlaylistModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="atp-song-preview" id="atpSongTitle">Select playlists for this song</div>
+        <button type="button" class="atp-new-btn" id="atpCreateNewBtn">
+          <span class="atp-plus">+</span>
+          <span>New Playlist</span>
+        </button>
+        <div class="atp-list" id="atpPlaylistList"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" data-close="addToPlaylistModal">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Bottom Fixed Spotify-Style Player & Music Timeline Bar -->
+  <footer class="bottom-player-bar">
+    <div class="bp-track">
+      <div class="bp-art" id="bpArtBox">♫</div>
+      <div class="bp-meta">
+        <div class="bp-title" id="bpTitle">Ready to Play</div>
+        <div class="bp-artist" id="bpArtist">Pick any song</div>
+      </div>
+      <button type="button" class="sp-save-btn" id="addCurrentToPlaylistBtn" title="Save current song to a playlist" aria-label="Save to Playlist">
+        <svg id="bpSavePlusIcon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8z"/><path d="M11.75 8a.75.75 0 0 1-.75.75H8.75V11a.75.75 0 0 1-1.5 0V8.75H5a.75.75 0 0 1 0-1.5h2.25V5a.75.75 0 0 1 1.5 0v2.25H11a.75.75 0 0 1 .75.75z"/></svg>
+        <svg id="bpSaveCheckIcon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" hidden><path d="M11.7 5.3a.75.75 0 0 1 0 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0l-2-2a.75.75 0 1 1 1.06-1.06L6.67 9.27l3.97-3.97a.75.75 0 0 1 1.06 0z"/></svg>
+      </button>
+    </div>
+
+    <div class="bp-center">
+      <div class="bp-controls">
+        <button type="button" class="sp-icon-btn" id="bpShuffleBtn" title="Shuffle">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a3.75 3.75 0 0 0-2.873 1.34l-6.173 7.356A2.25 2.25 0 0 1 .39 12.5H0V14h.391a3.75 3.75 0 0 0 2.873-1.34l6.173-7.356a2.25 2.25 0 0 1 1.724-.804h1.947l-1.017 1.018a.75.75 0 0 0 1.06 1.06L15.98 3.75 13.15.922zM.391 3.5H0V2h.391c1.109 0 2.16.49 2.873 1.34L4.89 5.277l-.979 1.167-1.796-2.14A2.25 2.25 0 0 0 .39 3.5zm9.831 8.177a2.25 2.25 0 0 1-1.724-.804l-.979-1.167-.979 1.167 1.796 2.14a3.75 3.75 0 0 0 2.873 1.34h1.947l-1.017 1.018a.75.75 0 1 0 1.06 1.06L15.98 12.25l-2.829-2.828a.75.75 0 1 0-1.06 1.06l1.018 1.018h-1.887z"/></svg>
+        </button>
+        <button type="button" class="sp-icon-btn" id="prevTrackBtn" title="Previous Track">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg>
+        </button>
+        <button type="button" class="sp-play-circle" id="playPauseBtn" title="Play / Pause (Space)">
+          <svg id="playIcon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg>
+          <svg id="pauseIcon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" hidden><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg>
+        </button>
+        <button type="button" class="sp-icon-btn" id="hardSkipBtn" title="Next Track (Shift+N)">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg>
+        </button>
+        <button type="button" class="sp-icon-btn sp-mix-icon-btn" id="mixSkipBtn" title="Smooth DJ Mix to Next Song (N)">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg>
+        </button>
+      </div>
+
+      <div class="bp-timeline-row">
+        <span class="bp-time" id="bpCurrentTime">0:00</span>
+        <div class="sp-progress-wrap" id="activeWaveformWrap" title="Click or drag anywhere to seek">
+          <div class="sp-progress-rail">
+            <div class="sp-hook-range" id="bpHookRange" hidden></div>
+            <div class="sp-progress-fill" id="bpProgressFill">
+              <span class="sp-progress-thumb"></span>
+            </div>
+          </div>
+          <canvas id="activeWaveformCanvas" width="860" height="4" hidden></canvas>
+        </div>
+        <span class="bp-time" id="bpDuration">0:00</span>
+      </div>
+    </div>
+
+    <div class="bp-right">
+      <button type="button" class="ctrl-btn ctrl-full-song ctrl-sm sp-full-pill" id="playFullCurrentBtn" title="Let this song play completely to the end (F)">
+        <span id="playFullCurrentLabel">Play Full</span>
+      </button>
+      <div class="volume-control">
+        <button type="button" class="sp-icon-btn" id="muteToggleBtn" title="Mute / Unmute" aria-label="Toggle Mute">
+          <svg id="volOnIcon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M9.741.85a.75.75 0 0 1 .375.65v13a.75.75 0 0 1-1.125.65l-6.925-4a3.642 3.642 0 0 1-1.33-4.967 3.639 3.639 0 0 1 1.33-1.332l6.925-4a.75.75 0 0 1 .75 0zm-6.924 5.3a2.139 2.139 0 0 0 0 3.7l5.8 3.35V2.8l-5.8 3.35zm8.683 4.29V5.56a2.75 2.75 0 0 1 0 4.88z"/><path d="M11.5 13.614a5.752 5.752 0 0 0 0-11.228v1.55a4.252 4.252 0 0 1 0 8.127v1.55z"/></svg>
+          <svg id="volOffIcon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" hidden><path d="M13.86 5.47a.75.75 0 0 0-1.061 0l-1.47 1.47-1.47-1.47A.75.75 0 0 0 8.8 6.53L10.269 8l-1.47 1.47a.75.75 0 1 0 1.06 1.06l1.47-1.47 1.47 1.47a.75.75 0 0 0 1.06-1.06L12.39 8l1.47-1.47a.75.75 0 0 0 0-1.06z"/><path d="M10.116 1.5A.75.75 0 0 0 8.991.85l-6.925 4a3.642 3.642 0 0 0-1.33 4.967 3.639 3.639 0 0 0 1.33 1.332l6.925 4a.75.75 0 0 0 1.125-.649v-1.906a4.73 4.73 0 0 1-1.5-.694v1.3L2.817 9.852a2.141 2.141 0 0 1-.781-2.92c.187-.324.456-.594.78-.782l5.8-3.35v1.3c.45-.313.956-.55 1.5-.694V1.5z"/></svg>
+        </button>
+        <input type="range" class="sp-volume-range" id="masterVolumeSlider" min="0" max="100" value="90" aria-label="Volume" />
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Spotify-Style Bottom Navigation Bar (Visible on phones <= 820px) -->
+  <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+    <button type="button" class="mob-nav-btn active" id="mobNavHome">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M12.5 3.247a1 1 0 0 0-1 0L4 7.577V20h4.5v-6a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6H20V7.577l-7.5-4.33zm-2-1.732a3 3 0 0 1 3 0l7.5 4.33a2 2 0 0 1 1 1.732V21a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-6h-3v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7.577a2 2 0 0 1 1-1.732l7.5-4.33z"/></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="mob-nav-btn" id="mobNavSearch">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M10.533 1.27893C5.35215 1.27893 1.12598 5.41887 1.12598 10.5579C1.12598 15.697 5.35215 19.8369 10.533 19.8369C12.767 19.8369 14.8235 19.0671 16.4402 17.7794L20.7929 22.132C21.1834 22.5226 21.8166 22.5226 22.2071 22.132C22.5976 21.7415 22.5976 21.1083 22.2071 20.7178L17.8634 16.3741C19.1616 14.7849 19.94 12.7634 19.94 10.5579C19.94 5.41887 15.7138 1.27893 10.533 1.27893ZM3.12598 10.5579C3.12598 6.55226 6.42768 3.27893 10.533 3.27893C14.6383 3.27893 17.94 6.55226 17.94 10.5579C17.94 14.5636 14.6383 17.8369 10.533 17.8369C6.42768 17.8369 3.12598 14.5636 3.12598 10.5579Z"/></svg>
+      <span>Search</span>
+    </button>
+    <button type="button" class="mob-nav-btn" id="mobNavLibrary">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M3 22a1 1 0 0 1-1-1V3a1 1 0 0 1 2 0v18a1 1 0 0 1-1 1zM15.5 2.134A1 1 0 0 0 14 3v18a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V6.464a1 1 0 0 0-.5-.866l-6-3.464zM9 2a1 1 0 0 0-1 1v18a1 1 0 1 0 2 0V3a1 1 0 0 0-1-1z"/></svg>
+      <span>Your Library</span>
+    </button>
+    <button type="button" class="mob-nav-btn" id="mobNavTransfer">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+      <span>Transfer</span>
+    </button>
+    <button type="button" class="mob-nav-btn" id="mobNavCreate">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M12 4a1 1 0 0 1 1 1v6h6a1 1 0 1 1 0 2h-6v6a1 1 0 1 1-2 0v-6H5a1 1 0 1 1 0-2h6V5a1 1 0 0 1 1-1z"/></svg>
+      <span>Create</span>
+    </button>
+  </nav>
+
+  <!-- Spotify-Style Full-Screen Mobile Now Playing View (opens when tapping timeline/mini-player on mobile) -->
+  <section id="mobileFullPlayer" class="mob-full-player" aria-label="Now Playing Full Screen">
+    <div class="mfp-topbar">
+      <button type="button" class="mfp-icon-btn" id="mfpCloseBtn" title="Minimize Player" aria-label="Minimize Player">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M5.293 8.293a1 1 0 0 1 1.414 0L12 13.586l5.293-5.293a1 1 0 1 1 1.414 1.414l-6 6a1 1 0 0 1-1.414 0l-6-6a1 1 0 0 1 0-1.414z"/></svg>
+      </button>
+      <div class="mfp-header-meta">
+        <span class="mfp-source-top" id="mfpSourceTop">PLAYING FROM PLAYLIST</span>
+        <strong class="mfp-source-name" id="mfpSourceName">All Songs</strong>
+      </div>
+      <button type="button" class="mfp-icon-btn" id="mfpMenuBtn" title="Edit Hook & Track Details" aria-label="Track Options">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg>
+      </button>
+    </div>
+
+    <div class="mfp-artwork-stage">
+      <div class="mfp-art-box" id="mfpArtBox">
+        <span id="mfpArtFallback">♫</span>
+      </div>
+    </div>
+
+    <div class="mfp-track-row">
+      <div class="mfp-title-col">
+        <h2 class="mfp-title" id="mfpTitle">Pick a song &amp; press Play</h2>
+        <p class="mfp-artist" id="mfpArtist">Pick any song from library</p>
+      </div>
+      <div class="mfp-track-actions">
+        <button type="button" class="mfp-save-btn" id="mfpSaveBtn" title="Save to Playlist" aria-label="Save to Playlist">
+          <svg id="mfpSavePlusIcon" viewBox="0 0 16 16" width="18" height="18" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8z"/><path d="M11.75 8a.75.75 0 0 1-.75.75H8.75V11a.75.75 0 0 1-1.5 0V8.75H5a.75.75 0 0 1 0-1.5h2.25V5a.75.75 0 0 1 1.5 0v2.25H11a.75.75 0 0 1 .75.75z"/></svg>
+          <svg id="mfpSaveCheckIcon" viewBox="0 0 16 16" width="18" height="18" fill="currentColor" hidden><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8zm11.748-1.97a.75.75 0 0 0-1.06-1.06l-4.47 4.47-1.405-1.406a.75.75 0 1 0-1.061 1.06l2.466 2.467 5.53-5.53z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mfp-timeline-block">
+      <div class="sp-progress-wrap mfp-scrub-wrap" id="mfpScrubWrap" title="Drag or tap anywhere to seek">
+        <div class="sp-progress-rail mfp-scrub-rail">
+          <div class="sp-hook-range" id="mfpHookRange" hidden></div>
+          <div class="sp-progress-fill mfp-scrub-fill" id="mfpScrubFill">
+            <span class="sp-progress-thumb mfp-scrub-thumb"></span>
+          </div>
+        </div>
+      </div>
+      <div class="mfp-time-row">
+        <span id="mfpCurrentTime">0:00</span>
+        <span id="mfpCountdownPill" class="mfp-countdown-pill">AUTO-DJ READY</span>
+        <span id="mfpDuration">0:00</span>
+      </div>
+    </div>
+
+    <div class="mfp-controls-row">
+      <button type="button" class="mfp-ctrl-btn mfp-ctrl-sm" id="mfpShuffleBtn" title="Shuffle">
+        <svg viewBox="0 0 16 16" width="21" height="21" fill="currentColor"><path d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a3.75 3.75 0 0 0-2.873 1.34l-6.173 7.356A2.25 2.25 0 0 1 .39 12.5H0V14h.391a3.75 3.75 0 0 0 2.873-1.34l6.173-7.356a2.25 2.25 0 0 1 1.724-.804h1.947l-1.017 1.018a.75.75 0 0 0 1.06 1.06l2.306-2.306a.75.75 0 0 0 0-1.06L13.15.922zM.391 3.5H0V2h.391c1.109 0 2.16.49 2.873 1.34L4.89 5.277l-.979 1.167-1.796-2.14A2.25 2.25 0 0 0 .39 3.5z"/><path d="m7.5 10.723.98-1.167.957 1.14a2.25 2.25 0 0 0 1.724.804h1.947l-1.017-1.018a.75.75 0 1 1 1.06-1.06l2.306 2.306a.75.75 0 0 1 0 1.06l-2.306 2.306a.75.75 0 1 1-1.06-1.06L13.109 13H11.16a3.75 3.75 0 0 1-2.873-1.34l-.787-.938z"/></svg>
+      </button>
+      <button type="button" class="mfp-ctrl-btn" id="mfpPrevBtn" title="Previous Track">
+        <svg viewBox="0 0 16 16" width="28" height="28" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg>
+      </button>
+      <button type="button" class="mfp-play-hero" id="mfpPlayPauseBtn" title="Play / Pause">
+        <svg id="mfpPlayIcon" viewBox="0 0 16 16" width="26" height="26" fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg>
+        <svg id="mfpPauseIcon" viewBox="0 0 16 16" width="26" height="26" fill="currentColor" hidden><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg>
+      </button>
+      <button type="button" class="mfp-ctrl-btn" id="mfpNextBtn" title="Next Track">
+        <svg viewBox="0 0 16 16" width="28" height="28" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg>
+      </button>
+      <button type="button" class="mfp-ctrl-btn mfp-ctrl-sm" id="mfpMixBtn" title="Smooth DJ Mix to Next Song">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 2a9 9 0 1 0 9 9h-2a7 7 0 1 1-7-7V1l4 3-4 3V4a8 8 0 0 0 0 16 8 8 0 0 0 8-8h2a10 10 0 1 1-10-10z"/><path d="M11.25 7h1.5v4.5l3.5 2-.75 1.3-4.25-2.45V7z"/></svg>
+      </button>
+    </div>
+
+    <div class="mfp-utility-row">
+      <button type="button" class="mfp-pill-btn" id="mfpModeBtn">
+        <span id="mfpModeLabel">Play Full Song</span>
+      </button>
+      <div class="mfp-utility-right">
+        <button type="button" class="mfp-pill-btn" id="mfpEditHookBtn">Edit Hook</button>
+      </div>
+    </div>
+
+    <div class="mfp-more-card">
+      <div class="mfp-more-head">
+        <span id="mfpMoreTitle">Up Next in Mix</span>
+        <span class="mfp-next-name" id="mfpNextUpName">Auto-selected</span>
+      </div>
+      <div class="mfp-more-strip" id="mfpMoreGrid"></div>
+    </div>
+  </section>
+  </div> <!-- end #appShell -->
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script type="module" src="./src/app.js?v=32"></script>
+</body>
+</html>

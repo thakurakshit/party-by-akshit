@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+accounts.json
+accounts.backup.json
+*.apk
+partybyakshit-apk/
+android-app/
+Start Party.bat
+View Accounts.bat
+.vercel/

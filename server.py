@@ -1,0 +1,1510 @@
+"""Local/Cloud HTTP server for PARTY BY AKSHIT with Owner-only access lock, user auth, search & sync."""
+from concurrent.futures import ThreadPoolExecutor
+import base64
+import csv
+import hashlib
+import hmac
+import html as html_lib
+import http.server
+import io
+import json
+import mimetypes
+import os
+import re
+import secrets
+import socket
+import socketserver
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+import firebase_sync
+
+PORT = int(os.environ.get("PORT", 8765))
+ROOT = os.path.dirname(os.path.abspath(__file__))
+IS_CLOUD = bool(os.environ.get("VERCEL") or os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT"))
+DATA_DIR = "/tmp" if os.environ.get("VERCEL") else ROOT
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
+ACCOUNTS_BACKUP_FILE = os.path.join(DATA_DIR, "accounts.backup.json")
+STATE_LOCK = threading.Lock()
+OWNER_USERNAME = "akshit"
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+
+def _hash_password(password: str, salt_hex: str) -> str:
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        120_000,
+    )
+    return dk.hex()
+
+
+def _load_accounts_db():
+    changed = False
+    db = None
+    for candidate in (ACCOUNTS_FILE, ACCOUNTS_BACKUP_FILE):
+        if os.path.exists(candidate):
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict) and isinstance(loaded.get("users"), dict):
+                    db = loaded
+                    if candidate == ACCOUNTS_BACKUP_FILE:
+                        changed = True
+                    break
+            except Exception:
+                pass
+    if db is None:
+        db = {"users": {}, "sessions": {}, "config": {}}
+        changed = True
+
+    db.setdefault("users", {})
+    db.setdefault("sessions", {})
+    db.setdefault("config", {})
+
+    if "ownerOnly" not in db["config"]:
+        db["config"]["ownerOnly"] = False
+        changed = True
+    if "ownerKey" not in db["config"]:
+        db["config"]["ownerKey"] = os.environ.get("OWNER_KEY") or secrets.token_hex(4).upper()
+        changed = True
+
+    if OWNER_USERNAME not in db["users"]:
+        salt_hex = secrets.token_hex(16)
+        db["users"][OWNER_USERNAME] = {
+            "username": OWNER_USERNAME,
+            "accountId": "PBA-1001",
+            "displayName": "Akshit (Owner)",
+            "bio": "",
+            "avatar": "",
+            "role": "owner",
+            "salt": salt_hex,
+            "passwordHash": _hash_password(db["config"]["ownerKey"], salt_hex),
+            "createdAt": int(time.time() * 1000),
+            "state": {"updatedAt": 0, "tracks": [], "crates": [], "settings": None},
+        }
+        changed = True
+
+    # Ensure every existing user has accountId and displayName
+    next_num = 1001
+    used_ids = set()
+    for u in db["users"].values():
+        aid = u.get("accountId", "")
+        if aid.startswith("PBA-") and aid[4:].isdigit():
+            used_ids.add(aid)
+            next_num = max(next_num, int(aid[4:]) + 1)
+    for uname, u in db["users"].items():
+        if not u.get("accountId"):
+            while f"PBA-{next_num}" in used_ids:
+                next_num += 1
+            u["accountId"] = f"PBA-{next_num}"
+            used_ids.add(u["accountId"])
+            next_num += 1
+            changed = True
+        if not u.get("displayName"):
+            u["displayName"] = "Akshit (Owner)" if uname == OWNER_USERNAME else uname.title()
+            changed = True
+        if "avatar" not in u:
+            u["avatar"] = ""
+            changed = True
+        if "bio" not in u:
+            u["bio"] = ""
+            changed = True
+
+    if changed:
+        _save_accounts_db(db)
+    return db
+
+
+def _safe_user_profile(user: dict) -> dict:
+    return {
+        "accountId": user.get("accountId", ""),
+        "username": user.get("username", ""),
+        "displayName": user.get("displayName") or user.get("username", ""),
+        "bio": user.get("bio", ""),
+        "avatar": user.get("avatar", ""),
+        "role": user.get("role", "user"),
+        "createdAt": user.get("createdAt", 0),
+    }
+
+
+def _save_accounts_db(db: dict):
+    tmp_path = ACCOUNTS_FILE + ".tmp"
+    payload = json.dumps(db, ensure_ascii=False, indent=2)
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, ACCOUNTS_FILE)
+
+    has_songs = any(len((u.get("state") or {}).get("tracks") or []) > 0 for u in (db.get("users") or {}).values())
+    if has_songs:
+        tmp_bak = ACCOUNTS_BACKUP_FILE + ".tmp"
+        with open(tmp_bak, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_bak, ACCOUNTS_BACKUP_FILE)
+
+
+def _decode_stateless_token(token: str):
+    if not token.startswith("fb1."):
+        return None
+    try:
+        raw_b64 = token[4:]
+        pad = "=" * ((4 - len(raw_b64) % 4) % 4)
+        obj = json.loads(base64.urlsafe_b64decode(raw_b64 + pad).decode("utf-8"))
+        if isinstance(obj, dict) and obj.get("idToken") and obj.get("refreshToken"):
+            return obj
+    except Exception:
+        pass
+    return None
+
+
+def _get_session_for_token(token: str):
+    if not token:
+        return None, None
+
+    stateless = _decode_stateless_token(token)
+    if stateless is not None:
+        now_ms = int(time.time() * 1000)
+        id_tok = stateless.get("idToken", "")
+        ref_tok = stateless.get("refreshToken", "")
+        verified = None
+        if now_ms < int(stateless.get("expiresAt") or 0) - 180_000:
+            try:
+                verified = firebase_sync.lookup_account(id_tok)
+            except Exception:
+                verified = None
+        if verified is None and ref_tok:
+            try:
+                refreshed = firebase_sync.refresh_id_token(ref_tok)
+                id_tok = refreshed["idToken"]
+                ref_tok = refreshed["refreshToken"]
+                stateless["idToken"] = id_tok
+                stateless["refreshToken"] = ref_tok
+                stateless["expiresAt"] = refreshed["expiresAt"]
+                verified = firebase_sync.lookup_account(id_tok)
+            except Exception:
+                verified = None
+        if not verified:
+            return None, None
+
+        uid = verified["uid"]
+        is_owner = (uid == firebase_sync.FIREBASE_OWNER_UID)
+        if not is_owner and firebase_sync.get_owner_only():
+            return None, None
+
+        user = dict(stateless.get("user") or {})
+        user["uid"] = uid
+        user["role"] = "owner" if is_owner else "user"
+        stateless["uid"] = uid
+        stateless["user"] = user
+        return user, stateless
+
+    with STATE_LOCK:
+        db = _load_accounts_db()
+        sess = db["sessions"].get(token)
+        if not sess:
+            return None, None
+        # Legacy local string session compatibility
+        if isinstance(sess, str):
+            uname = sess
+            if uname in db["users"]:
+                user = db["users"][uname]
+                if db["config"].get("ownerOnly", False) and uname != OWNER_USERNAME:
+                    return None, None
+                return _safe_user_profile(user), {"username": uname, "localOnly": True}
+            return None, None
+        if not isinstance(sess, dict) or not sess.get("uid"):
+            return None, None
+        sess_copy = dict(sess)
+
+    # Check global ownerOnly lock
+    uid = sess_copy["uid"]
+    is_owner = (uid == firebase_sync.FIREBASE_OWNER_UID)
+    if not is_owner and firebase_sync.get_owner_only():
+        return None, None
+
+    # Auto-refresh Firebase idToken before 1h expiry
+    now_ms = int(time.time() * 1000)
+    if sess_copy.get("refreshToken") and now_ms >= int(sess_copy.get("expiresAt") or 0) - 180_000:
+        try:
+            refreshed = firebase_sync.refresh_id_token(sess_copy["refreshToken"])
+            sess_copy["idToken"] = refreshed["idToken"]
+            sess_copy["refreshToken"] = refreshed["refreshToken"]
+            sess_copy["expiresAt"] = refreshed["expiresAt"]
+            with STATE_LOCK:
+                db = _load_accounts_db()
+                if isinstance(db["sessions"].get(token), dict):
+                    db["sessions"][token].update(refreshed)
+                    _save_accounts_db(db)
+        except Exception:
+            return None, None
+
+    return sess_copy.get("user"), sess_copy
+
+
+def _get_user_for_token(token: str):
+    user, _ = _get_session_for_token(token)
+    return user
+
+
+def _store_firebase_session(fb: dict, owner_key: str = "") -> str:
+    payload = {
+        "uid": fb["uid"],
+        "username": fb["user"]["username"],
+        "idToken": fb["idToken"],
+        "refreshToken": fb["refreshToken"],
+        "expiresAt": fb["expiresAt"],
+        "user": fb["user"],
+    }
+    if IS_CLOUD:
+        encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
+        return f"fb1.{encoded}"
+
+    token = secrets.token_urlsafe(32)
+    with STATE_LOCK:
+        db = _load_accounts_db()
+        db["sessions"][token] = payload
+        if owner_key and fb["uid"] == firebase_sync.FIREBASE_OWNER_UID:
+            db["config"]["ownerKey"] = owner_key
+        _save_accounts_db(db)
+    return token
+
+
+def login_with_owner_key(key_raw: str):
+    key = key_raw.strip()
+    if len(key) < 6:
+        return None, "Invalid Owner Passcode."
+    fb, err = firebase_sync.login("owner", key, platform="web", is_owner_prompt=True)
+    if err or not fb:
+        return None, err or "Invalid Owner Passcode."
+    token = _store_firebase_session(fb, owner_key=key)
+    return {
+        "token": token,
+        "user": fb["user"],
+        "ownerOnly": firebase_sync.get_owner_only(),
+        "ownerKey": key,
+    }, None
+
+
+def signup_user(username_raw: str, password: str):
+    username = username_raw.strip().lower()
+    if len(username) < 2 or not re.match(r"^[a-z0-9._-]+$", username) or username == "owner":
+        return None, "Username must be 2+ chars (letters, numbers, . _ -) and cannot be 'owner'."
+    if len(password) < 6:
+        return None, "Password must be at least 6 characters."
+
+    if firebase_sync.get_owner_only():
+        return None, "Private App: Only the Owner can access right now."
+
+    fb, err = firebase_sync.signup(username, password, platform="web")
+    if err or not fb:
+        return None, err or "Could not create account."
+
+    token = _store_firebase_session(fb)
+    return {
+        "token": token,
+        "user": fb["user"],
+        "ownerOnly": False,
+    }, None
+
+
+def login_user(username_raw: str, password: str):
+    username = username_raw.strip().lower()
+    if not username or not password:
+        return None, "Enter username and password."
+    is_owner_login = (username == "owner")
+    owner_only = firebase_sync.get_owner_only()
+    if owner_only and not is_owner_login:
+        return None, "Private App: Locked to Owner Only."
+
+    fb, err = firebase_sync.login(username, password, platform="web", is_owner_prompt=is_owner_login)
+    if fb:
+        token = _store_firebase_session(fb, owner_key=password if is_owner_login else "")
+        resp = {
+            "token": token,
+            "user": fb["user"],
+            "ownerOnly": owner_only,
+        }
+        if fb["user"].get("role") == "owner":
+            resp["ownerKey"] = password
+        return resp, None
+
+    # Seamless auto-migration for legacy local PC accounts into shared Firebase cloud
+    if not IS_CLOUD and not is_owner_login:
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            legacy = db["users"].get(username)
+        if legacy and hmac.compare_digest(_hash_password(password, legacy["salt"]), legacy["passwordHash"]):
+            if len(password) < 6:
+                return None, "Legacy password under 6 chars: please Sign Up with 6+ chars or contact Owner."
+            migrated, mig_err = firebase_sync.signup(username, password, platform="web")
+            if migrated and not mig_err:
+                st = legacy.get("state") or {}
+                if st.get("tracks") or st.get("crates"):
+                    try:
+                        firebase_sync.save_state(migrated["uid"], migrated["idToken"], st)
+                    except Exception:
+                        pass
+                token = _store_firebase_session(migrated)
+                return {
+                    "token": token,
+                    "user": migrated["user"],
+                    "ownerOnly": owner_only,
+                }, None
+
+    return None, err or "Invalid username or password."
+
+
+def update_user_profile(token: str, display_name=None, bio=None, avatar=None):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("localOnly"):
+        return None, "Account not found."
+    patch = {}
+    if display_name is not None:
+        clean_name = display_name.strip()[:40]
+        if len(clean_name) < 1:
+            return None, "Display name cannot be empty."
+        patch["displayName"] = clean_name
+    if bio is not None:
+        patch["bio"] = bio.strip()[:120]
+    if avatar is not None:
+        if avatar != "" and not (avatar.startswith("data:image/") and len(avatar) < 260_000):
+            return None, "Invalid or oversized profile image."
+        patch["avatar"] = avatar
+
+    updated = firebase_sync.update_profile(sess["uid"], sess["idToken"], patch) if patch else user
+    if not token.startswith("fb1."):
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            if isinstance(db["sessions"].get(token), dict):
+                db["sessions"][token]["user"] = updated
+                _save_accounts_db(db)
+    return updated, None
+
+
+def list_public_accounts(token: str):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("uid") != firebase_sync.FIREBASE_OWNER_UID:
+        return {"total": 0, "accounts": []}
+    return firebase_sync.list_directory(sess["idToken"])
+
+
+def logout_token(token: str):
+    if not token or token.startswith("fb1."):
+        return
+    with STATE_LOCK:
+        db = _load_accounts_db()
+        if token in db["sessions"]:
+            del db["sessions"][token]
+            _save_accounts_db(db)
+
+
+def update_owner_config(token: str, owner_only=None, new_owner_key=None):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("uid") != firebase_sync.FIREBASE_OWNER_UID:
+        return None, "Owner permission required."
+
+    current_id_token = sess["idToken"]
+    if owner_only is not None:
+        firebase_sync.set_owner_only(current_id_token, bool(owner_only))
+        if not IS_CLOUD:
+            with STATE_LOCK:
+                db = _load_accounts_db()
+                db["config"]["ownerOnly"] = bool(owner_only)
+                _save_accounts_db(db)
+
+    saved_key = ""
+    if new_owner_key is not None:
+        clean_key = new_owner_key.strip()
+        if len(clean_key) < 6:
+            return None, "Owner Passcode must be at least 6 characters."
+        upd, err = firebase_sync.update_password(current_id_token, clean_key)
+        if err or not upd:
+            return None, err or "Could not update Owner Passcode."
+        saved_key = clean_key
+        if not IS_CLOUD:
+            with STATE_LOCK:
+                db = _load_accounts_db()
+                db["config"]["ownerKey"] = clean_key
+                if isinstance(db["sessions"].get(token), dict):
+                    db["sessions"][token].update(upd)
+                _save_accounts_db(db)
+
+    if not saved_key and not IS_CLOUD:
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            saved_key = db["config"].get("ownerKey", "")
+    return {
+        "ownerOnly": firebase_sync.get_owner_only(),
+        "ownerKey": saved_key,
+    }, None
+
+
+def get_lan_ip() -> str:
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5)
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        sock.close()
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+def get_public_auth_info():
+    lan_ip = "" if IS_CLOUD else get_lan_ip()
+    return {
+        "app": "PARTY BY AKSHIT",
+        "ownerOnly": firebase_sync.get_owner_only(),
+        "lanIp": lan_ip,
+        "lanUrl": f"http://{lan_ip}:{PORT}" if lan_ip else "",
+    }
+
+
+def get_owner_meta():
+    saved_key = ""
+    if not IS_CLOUD:
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            saved_key = db["config"].get("ownerKey", "")
+    return {
+        "ownerOnly": firebase_sync.get_owner_only(),
+        "ownerKey": saved_key,
+    }
+
+
+def load_user_state(token: str, since: int = 0):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("localOnly"):
+        return {"changed": True, "updatedAt": 0, "tracks": [], "crates": [], "settings": None}
+    return firebase_sync.load_state_if_newer(sess["uid"], sess["idToken"], since=since)
+
+
+def save_user_state(token: str, payload: dict):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("localOnly"):
+        return None
+    return firebase_sync.save_state(sess["uid"], sess["idToken"], payload)
+
+
+def parse_duration_sec(text: str) -> int:
+    if not text or ":" not in text:
+        return 0
+    parts = [int(p) for p in text.strip().split(":") if p.isdigit()]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return 0
+
+
+def walk_video_renderers(obj):
+    if isinstance(obj, dict):
+        if "videoRenderer" in obj:
+            yield obj["videoRenderer"]
+        for v in obj.values():
+            yield from walk_video_renderers(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk_video_renderers(item)
+
+
+_EMBED_CACHE = {}
+_EMBED_CACHE_LOCK = threading.Lock()
+_EMBED_CACHE_TTL_SEC = 6 * 3600
+_YT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+_NON_SONG_TOKENS = (
+    "making of", "breakdown", "interview", "reaction", "explained", "explaining",
+    "explain ", "meaning", "lyric meaning", "lyrics meaning", "tutorial", "podcast",
+    "unboxing", "todd-fodd", "review", "roast", "commentary", "analysis",
+    "guitar lesson", "piano cover", "violin cover", "dance cover", "choreography",
+    "whatsapp status", "status video", "ringtone", "karaoke", "instrumental",
+    "teaser", "trailer", "behind the scenes", "news", "vlog", "story behind",
+    "facts about", "#shorts", "jukebox", "full album", "nonstop",
+)
+_REMIX_OR_ALT_TOKENS = ("mashup", "megamix", "slowed", "reverb", "lofi", "cover")
+
+
+def _norm_words(text: str):
+    return [w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 2]
+
+
+def _is_clean_song_candidate(cand_title: str, query_text: str) -> bool:
+    ct = (cand_title or "").lower()
+    qt = (query_text or "").lower()
+    if not ct:
+        return False
+    for bad in _NON_SONG_TOKENS:
+        if bad in ct and bad.strip() not in qt:
+            return False
+    return True
+
+
+def _score_song_candidate(cand: dict, song_title: str, artist: str = "", target_dur: int = 0) -> float:
+    ct = (cand.get("title") or "").lower()
+    ca = (cand.get("artist") or "").lower()
+    if not _is_clean_song_candidate(ct, f"{song_title} {artist}"):
+        return -999.0
+
+    t_words = _norm_words(song_title)
+    hay = f"{ct} {ca}"
+    if t_words:
+        matched_title = sum(1 for w in t_words if w in ct)
+        if matched_title < max(1, (len(t_words) + 1) // 2):
+            return -500.0
+    else:
+        matched_title = 0
+
+    score = matched_title * 25.0
+    if song_title.lower().strip() in ct:
+        score += 45.0
+
+    a_words = [w for w in _norm_words(artist) if len(w) >= 3]
+    for w in a_words:
+        if w in hay:
+            score += 18.0
+
+    if any(k in ct for k in ("official audio", "audio", "lyric", "lyrics", "full song")):
+        score += 14.0
+    if any(k in ca for k in ("topic", "lyrics", "7clouds", "t-series", "zee music", "speed records")):
+        score += 10.0
+
+    qt_low = f"{song_title} {artist}".lower()
+    for penalty_tok in _REMIX_OR_ALT_TOKENS:
+        if penalty_tok in ct and penalty_tok not in qt_low:
+            score -= 8.0
+    if ("live" in ct or "concert" in ct) and ("live" not in qt_low and "concert" not in qt_low):
+        score -= 12.0
+
+    dur = int(cand.get("duration") or 0)
+    if target_dur > 0 and dur > 0:
+        diff = abs(dur - target_dur)
+        if diff <= 15:
+            score += 20.0
+        else:
+            score -= min(45.0, diff * 0.4)
+    return score
+
+
+def _search_ytmusic_songs(query: str, limit: int = 10):
+    payload = json.dumps({
+        "query": query,
+        "params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ==",
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20240724.01.00",
+                "hl": "en",
+                "gl": "IN",
+            }
+        },
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+        data=payload,
+        headers={"User-Agent": _YT_UA, "Content-Type": "application/json", "Origin": "https://music.youtube.com"},
+    )
+    raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", "ignore")
+    data = json.loads(raw)
+
+    renderers = []
+
+    def walk_ytm(node):
+        if isinstance(node, dict):
+            if "musicResponsiveListItemRenderer" in node:
+                renderers.append(node["musicResponsiveListItemRenderer"])
+            for v in node.values():
+                walk_ytm(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk_ytm(x)
+
+    walk_ytm(data)
+    songs = []
+    seen = set()
+    for it in renderers:
+        vid = (it.get("playlistItemData") or {}).get("videoId")
+        if not vid or vid in seen:
+            continue
+        cols = it.get("flexColumns") or []
+        title = "".join(
+            r.get("text", "")
+            for r in ((cols[0].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text") or {}).get("runs") or []
+        ).strip() if len(cols) > 0 else ""
+        sub = "".join(
+            r.get("text", "")
+            for r in ((cols[1].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text") or {}).get("runs") or []
+        ).strip() if len(cols) > 1 else ""
+        if not title:
+            continue
+
+        parts = [p.strip() for p in sub.split("•") if p.strip()]
+        artist = parts[0] if parts else "Music"
+        dur_text = parts[-1] if (parts and ":" in parts[-1]) else ""
+        dur_sec = parse_duration_sec(dur_text)
+        if dur_sec and (dur_sec < 35 or dur_sec > 720):
+            continue
+
+        thumbs = ((it.get("thumbnail") or {}).get("musicThumbnailRenderer") or {}).get("thumbnail", {}).get("thumbnails") or []
+        thumb = thumbs[-1].get("url", "") if thumbs else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        if "googleusercontent.com" in thumb:
+            thumb = re.sub(r"=w\d+-h\d+", "=w320-h320", thumb)
+
+        seen.add(vid)
+        songs.append({
+            "videoId": vid,
+            "title": title,
+            "artist": artist,
+            "duration": dur_sec or 190,
+            "durationText": dur_text or "3:10",
+            "thumbnail": thumb,
+        })
+        if len(songs) >= limit:
+            break
+    return songs
+
+
+def is_video_embeddable(vid: str) -> bool:
+    if not vid:
+        return False
+    now = time.time()
+    with _EMBED_CACHE_LOCK:
+        cached = _EMBED_CACHE.get(vid)
+        if cached and (now - cached[1]) < _EMBED_CACHE_TTL_SEC:
+            return cached[0]
+
+    ok = False
+    try:
+        req = urllib.request.Request(
+            f"https://www.youtube.com/embed/{vid}",
+            headers={
+                "User-Agent": _YT_UA,
+                "Referer": "http://127.0.0.1:8765/",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", "ignore")
+        m = re.search(r'"embedded_player_response"\s*:\s*"((?:[^"\\]|\\.)*)"', html)
+        if m:
+            raw_json = json.loads('"' + m.group(1) + '"')
+            epr = json.loads(raw_json)
+            ps = epr.get("previewPlayabilityStatus") or {}
+            ok = ps.get("status") == "OK" and ps.get("playableInEmbed") is not False
+    except Exception:
+        ok = False
+
+    with _EMBED_CACHE_LOCK:
+        _EMBED_CACHE[vid] = (ok, now)
+    return ok
+
+
+def _fetch_yt_search_raw(query: str, limit: int = 24, exclude_vid: str = ""):
+    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _YT_UA,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    html = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "ignore")
+    match = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html)
+    if not match:
+        return []
+    data = json.loads(match.group(1))
+    results = []
+    seen = {exclude_vid} if exclude_vid else set()
+    for vr in walk_video_renderers(data):
+        vid = vr.get("videoId")
+        if not vid or vid in seen:
+            continue
+        dur_text = vr.get("lengthText", {}).get("simpleText", "")
+        dur_sec = parse_duration_sec(dur_text)
+        if dur_sec < 35 or dur_sec > 900:
+            continue
+        title = "".join(r.get("text", "") for r in vr.get("title", {}).get("runs", []))
+        channel = "".join(r.get("text", "") for r in vr.get("ownerText", {}).get("runs", []))
+        if not title:
+            continue
+        seen.add(vid)
+        results.append({
+            "videoId": vid,
+            "title": title,
+            "artist": channel or "YouTube",
+            "duration": dur_sec,
+            "durationText": dur_text,
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        })
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _resolve_clean_song_embed(song_title: str, artist: str = "", target_dur: int = 0, exclude_vid: str = "", deep: bool = False):
+    base_q = f"{song_title} {artist}".strip() if artist else song_title
+    queries = (
+        f"{base_q} lyrics",
+        base_q,
+        f"{song_title} bass boosted",
+        f"{base_q} dj remix",
+    ) if deep else (f"{base_q} lyrics", base_q)
+
+    pool = {}
+    for q in queries:
+        try:
+            for c in _fetch_yt_search_raw(q, limit=18, exclude_vid=exclude_vid):
+                if c["videoId"] not in pool:
+                    pool[c["videoId"]] = c
+        except Exception:
+            pass
+    if not pool:
+        return None
+
+    ranked = []
+    for c in pool.values():
+        sc = _score_song_candidate(c, song_title, artist, target_dur=target_dur)
+        if sc > -100:
+            ranked.append((sc, c))
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    max_checks = 22 if deep else 12
+    top = [c for _, c in ranked[:max_checks]]
+    if not top:
+        return None
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), top))
+    for c, ok in zip(top, checks):
+        if ok:
+            return c
+    return None
+
+
+def search_youtube(query: str, limit: int = 8, verify_embed: bool = True, exclude_vid: str = ""):
+    # 1. Search official YouTube Music "Songs" catalog (zero explainers/interviews/podcasts)
+    ytm_items = []
+    try:
+        ytm_items = _search_ytmusic_songs(query, limit=min(10, limit + 2))
+    except Exception:
+        ytm_items = []
+
+    results = []
+    used_vids = {exclude_vid} if exclude_vid else set()
+
+    if ytm_items:
+        if not verify_embed:
+            return ytm_items[:limit]
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            direct_ok = list(ex.map(lambda it: is_video_embeddable(it["videoId"]), ytm_items))
+
+        need_resolve = []
+        direct_good = {}
+        for idx, (it, ok) in enumerate(zip(ytm_items, direct_ok)):
+            if ok:
+                direct_good[idx] = it
+            elif len(need_resolve) < 5:
+                need_resolve.append((idx, it))
+
+        resolved_map = {}
+        if need_resolve:
+            def resolve_pair(pair):
+                idx, it = pair
+                alt = _resolve_clean_song_embed(
+                    it["title"],
+                    it["artist"],
+                    target_dur=it.get("duration") or 0,
+                    exclude_vid=it["videoId"],
+                    deep=(idx < 2),
+                )
+                return idx, it, alt
+
+            with ThreadPoolExecutor(max_workers=5) as ex:
+                for idx, orig, alt in ex.map(resolve_pair, need_resolve):
+                    if alt:
+                        resolved_map[idx] = {
+                            "videoId": alt["videoId"],
+                            "title": orig["title"],
+                            "artist": orig["artist"],
+                            "duration": alt.get("duration") or orig.get("duration") or 190,
+                            "durationText": alt.get("durationText") or orig.get("durationText") or "",
+                            "thumbnail": orig.get("thumbnail") or alt.get("thumbnail"),
+                        }
+
+        for idx in range(len(ytm_items)):
+            picked = direct_good.get(idx) or resolved_map.get(idx)
+            if picked and picked["videoId"] not in used_vids:
+                used_vids.add(picked["videoId"])
+                results.append(picked)
+                if len(results) >= limit:
+                    return results
+
+    # 2. Strict song-filtered YouTube fallback if YTM yielded fewer than 3 playable tracks
+    if len(results) < 3:
+        fallback_q = query if "song" in query.lower() else f"{query} song"
+        raw = _fetch_yt_search_raw(fallback_q, limit=24, exclude_vid=exclude_vid)
+        filtered = [c for c in raw if c["videoId"] not in used_vids and _is_clean_song_candidate(c["title"], query)]
+        ranked = sorted(
+            ((_score_song_candidate(c, query, "", 0), c) for c in filtered),
+            key=lambda x: x[0],
+            reverse=True,
+        )
+        top_fb = [c for sc, c in ranked[:14] if sc > -200]
+        if not verify_embed:
+            results.extend(top_fb)
+        elif top_fb:
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), top_fb))
+            for c, ok in zip(top_fb, checks):
+                if ok and c["videoId"] not in used_vids:
+                    used_vids.add(c["videoId"])
+                    results.append(c)
+                    if len(results) >= limit:
+                        break
+
+    return results[:limit]
+
+
+def find_embeddable_alternative(query: str, exclude_vid: str = ""):
+    q_low = query.lower()
+    queries = [
+        f"{query} lyrics",
+        f"{query} official audio",
+        f"{query} song",
+    ]
+    tried = {exclude_vid} if exclude_vid else set()
+    pool = []
+    for q in queries:
+        try:
+            raw = _fetch_yt_search_raw(q, limit=16, exclude_vid=exclude_vid)
+        except Exception:
+            continue
+        for c in raw:
+            if c["videoId"] in tried:
+                continue
+            tried.add(c["videoId"])
+            if _is_clean_song_candidate(c["title"], q_low):
+                pool.append(c)
+        if len(pool) >= 12:
+            break
+    if not pool:
+        return None
+    pool.sort(key=lambda c: _score_song_candidate(c, query, "", 0), reverse=True)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), pool[:12]))
+    for c, ok in zip(pool[:12], checks):
+        if ok:
+            return c
+    return None
+
+
+def _fetch_url_text(url: str, timeout: int = 12) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _YT_UA,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "ignore")
+
+
+def _parse_iso_duration(iso_val: str) -> int:
+    if not iso_val or not isinstance(iso_val, str):
+        return 0
+    m = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", iso_val.strip())
+    if not m:
+        return 0
+    h = int(m.group(1) or 0)
+    mins = int(m.group(2) or 0)
+    sec = int(m.group(3) or 0)
+    return h * 3600 + mins * 60 + sec
+
+
+def _extract_spotify_source(url: str):
+    m = re.search(r"open\.spotify\.com/(?:intl-[^/]+/)?(playlist|album|track)/([A-Za-z0-9]+)", url)
+    if not m:
+        raise ValueError("Please paste a valid Spotify playlist, album, or track link.")
+    kind, sp_id = m.group(1), m.group(2)
+    embed_url = f"https://open.spotify.com/embed/{kind}/{sp_id}"
+    page = _fetch_url_text(embed_url, timeout=14)
+    nm = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+    if not nm:
+        raise ValueError("Could not read Spotify playlist. Make sure the playlist is Public.")
+    nd = json.loads(nm.group(1))
+    ent = (((nd.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
+    pl_title = (ent.get("name") or ent.get("title") or "Spotify Import").strip()
+    songs = []
+    if kind == "track":
+        artists = ", ".join(a.get("name", "") for a in (ent.get("artists") or []) if a.get("name")) or ent.get("subtitle") or ""
+        if ent.get("title") or ent.get("name"):
+            songs.append({
+                "title": (ent.get("name") or ent.get("title") or "").strip(),
+                "artist": artists.replace("\xa0", " ").strip(),
+                "duration": int((ent.get("duration") or 0) / 1000) or 190,
+            })
+    else:
+        for tr in (ent.get("trackList") or []):
+            t_title = (tr.get("title") or "").strip()
+            t_artist = (tr.get("subtitle") or "").replace("\xa0", " ").strip()
+            t_dur = int((tr.get("duration") or 0) / 1000) or 190
+            if t_title:
+                songs.append({"title": t_title, "artist": t_artist, "duration": t_dur})
+    return {"platform": "Spotify", "playlistTitle": pl_title, "songs": songs[:100]}
+
+
+def _extract_youtube_playlist_source(url: str):
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    list_id = (qs.get("list") or [""])[0].strip()
+    if list_id:
+        pl_url = f"https://www.youtube.com/playlist?list={urllib.parse.quote(list_id)}"
+        page = _fetch_url_text(pl_url, timeout=14)
+        ym = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", page)
+        if not ym:
+            raise ValueError("Could not read YouTube playlist. Make sure it is Public or Unlisted.")
+        data = json.loads(ym.group(1))
+        pl_title = ((data.get("metadata") or {}).get("playlistMetadataRenderer") or {}).get("title") or "YouTube Import"
+        songs = []
+        seen = set()
+
+        def walk_pl(node):
+            if isinstance(node, dict):
+                if "playlistVideoRenderer" in node:
+                    pv = node["playlistVideoRenderer"]
+                    vid = pv.get("videoId")
+                    if vid and vid not in seen:
+                        title = "".join(r.get("text", "") for r in (pv.get("title") or {}).get("runs") or []).strip()
+                        artist = "".join(r.get("text", "") for r in (pv.get("shortBylineText") or {}).get("runs") or []).strip()
+                        dur = int(pv.get("lengthSeconds") or 0) or parse_duration_sec((pv.get("lengthText") or {}).get("simpleText", "")) or 190
+                        if title and "[Deleted video]" not in title and "[Private video]" not in title:
+                            seen.add(vid)
+                            songs.append({"title": title, "artist": artist, "duration": dur, "videoId": vid})
+                elif "lockupViewModel" in node:
+                    lv = node["lockupViewModel"]
+                    vid = lv.get("contentId")
+                    if vid and len(vid) == 11 and vid not in seen:
+                        meta = lv.get("metadata", {}).get("lockupMetadataViewModel", {})
+                        title = (meta.get("title") or {}).get("content", "").strip()
+                        rows = ((meta.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or []
+                        artist = ""
+                        if rows and (rows[0].get("metadataParts") or []):
+                            artist = (rows[0]["metadataParts"][0].get("text") or {}).get("content", "").strip()
+                        if title:
+                            seen.add(vid)
+                            songs.append({"title": title, "artist": artist, "duration": 190, "videoId": vid})
+                for v in node.values():
+                    if len(songs) >= 100:
+                        return
+                    walk_pl(v)
+            elif isinstance(node, list):
+                for item in node:
+                    if len(songs) >= 100:
+                        return
+                    walk_pl(item)
+
+        walk_pl(data)
+        return {"platform": "YouTube Music", "playlistTitle": pl_title.strip(), "songs": songs[:100]}
+
+    # Single YouTube / YouTube Music track link
+    info = resolve_youtube_oembed(url)
+    title = (info.get("title") or "").strip()
+    artist = (info.get("author_name") or "").strip()
+    vid_m = re.search(r"(?:v=|youtu\.be/|/embed/|/shorts/)([A-Za-z0-9_-]{11})", url)
+    song = {"title": title or "YouTube Song", "artist": artist, "duration": 190}
+    if vid_m:
+        song["videoId"] = vid_m.group(1)
+    return {"platform": "YouTube Music", "playlistTitle": "YouTube Import", "songs": [song]}
+
+
+def _extract_ldjson_playlist(page: str, platform_name: str):
+    pl_title = f"{platform_name} Import"
+    songs = []
+    for raw in re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I):
+        try:
+            obj = json.loads(raw.strip())
+        except Exception:
+            continue
+        objs = obj if isinstance(obj, list) else [obj]
+        for item in objs:
+            if not isinstance(item, dict):
+                continue
+            tracks = item.get("track") or item.get("tracks")
+            if isinstance(tracks, list) and tracks:
+                if item.get("name"):
+                    pl_title = html_lib.unescape(str(item["name"])).strip()
+                for tr in tracks[:100]:
+                    if not isinstance(tr, dict):
+                        continue
+                    t_title = html_lib.unescape(str(tr.get("name") or "")).strip()
+                    by_art = tr.get("byArtist") or tr.get("author")
+                    t_artist = ""
+                    if isinstance(by_art, list):
+                        t_artist = ", ".join(a.get("name", "") for a in by_art if isinstance(a, dict) and a.get("name"))
+                    elif isinstance(by_art, dict):
+                        t_artist = by_art.get("name", "")
+                    elif isinstance(tr.get("inAlbum"), dict):
+                        t_artist = tr["inAlbum"].get("name", "")
+                    t_dur = _parse_iso_duration(tr.get("duration", "")) or 190
+                    if t_title:
+                        songs.append({"title": t_title, "artist": html_lib.unescape(t_artist).strip(), "duration": t_dur})
+    return pl_title, songs
+
+
+def _extract_gaana_source(url: str):
+    page = _fetch_url_text(url, timeout=14)
+    pl_title, songs = _extract_ldjson_playlist(page, "Gaana")
+    if not songs:
+        seen = set()
+        for href, raw_t in re.findall(r'href="/song/[^"]+"[^>]*>([^<]+)<', page):
+            t = html_lib.unescape(raw_t).strip()
+            if t and t.lower() not in seen:
+                seen.add(t.lower())
+                songs.append({"title": t, "artist": "", "duration": 190})
+    return {"platform": "Gaana", "playlistTitle": pl_title, "songs": songs[:100]}
+
+
+def _extract_apple_music_source(url: str):
+    page = _fetch_url_text(url, timeout=14)
+    pl_title, songs = _extract_ldjson_playlist(page, "Apple Music")
+    return {"platform": "Apple Music", "playlistTitle": pl_title, "songs": songs[:100]}
+
+
+def _extract_jiosaavn_source(url: str):
+    page = _fetch_url_text(url, timeout=14)
+    pl_title, songs = _extract_ldjson_playlist(page, "JioSaavn")
+    if not songs:
+        tm = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
+        if tm:
+            pl_title = html_lib.unescape(tm.group(1)).split("-")[0].strip() or "JioSaavn Import"
+        seen = set()
+        for slug, tok in re.findall(r'/song/([a-z0-9-]+)/([A-Za-z0-9_-]+)', page):
+            clean = re.sub(r"-from-.*$", "", slug).replace("-", " ").title().strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                songs.append({"title": clean, "artist": "", "duration": 190})
+    return {"platform": "JioSaavn", "playlistTitle": pl_title, "songs": songs[:100]}
+
+
+def _parse_song_list_text(raw_text: str):
+    txt = (raw_text or "").strip()
+    if not txt:
+        return []
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    # CSV detection (Spotify Exportify / TuneMyMusic)
+    first_low = lines[0].lower() if lines else ""
+    if "," in first_low and any(k in first_low for k in ("track name", "song", "title", "artist")):
+        reader = csv.DictReader(io.StringIO(txt))
+        out = []
+        for row in reader:
+            norm = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k}
+            t_title = norm.get("track name") or norm.get("title") or norm.get("song") or norm.get("name") or ""
+            t_artist = norm.get("artist name(s)") or norm.get("artist") or norm.get("artists") or ""
+            dur_ms = norm.get("duration (ms)") or ""
+            t_dur = int(int(dur_ms) / 1000) if dur_ms.isdigit() else 190
+            if t_title:
+                out.append({"title": t_title, "artist": t_artist.replace(";", ", "), "duration": t_dur})
+        if out:
+            return out[:100]
+
+    # M3U / Plain line-by-line song list
+    songs = []
+    for ln in lines:
+        if ln.startswith("#EXTM3U"):
+            continue
+        if ln.startswith("#EXTINF:"):
+            part = ln.split(",", 1)[1].strip() if "," in ln else ""
+            if not part:
+                continue
+            ln = part
+        elif ln.startswith("#") or re.match(r"^[a-zA-Z]:\\", ln) or ln.endswith((".mp3", ".wav", ".flac", ".m4a")):
+            continue
+        ln = re.sub(r"^\d+[\.\)]\s+", "", ln).strip()
+        if not ln:
+            continue
+        if " - " in ln:
+            parts = ln.split(" - ", 1)
+            songs.append({"title": parts[0].strip(), "artist": parts[1].strip(), "duration": 190})
+        elif " — " in ln:
+            parts = ln.split(" — ", 1)
+            songs.append({"title": parts[0].strip(), "artist": parts[1].strip(), "duration": 190})
+        elif " by " in ln.lower():
+            idx = ln.lower().rfind(" by ")
+            songs.append({"title": ln[:idx].strip(), "artist": ln[idx + 4:].strip(), "duration": 190})
+        else:
+            songs.append({"title": ln, "artist": "", "duration": 190})
+    return songs[:100]
+
+
+def parse_transfer_source(url: str = "", raw_text: str = ""):
+    u = (url or "").strip()
+    if u:
+        low = u.lower()
+        if "spotify.com" in low or low.startswith("spotify:"):
+            if low.startswith("spotify:"):
+                parts = u.split(":")
+                if len(parts) >= 3:
+                    u = f"https://open.spotify.com/{parts[1]}/{parts[2]}"
+            res = _extract_spotify_source(u)
+        elif "youtube.com" in low or "youtu.be" in low:
+            res = _extract_youtube_playlist_source(u)
+        elif "gaana.com" in low:
+            res = _extract_gaana_source(u)
+        elif "music.apple.com" in low:
+            res = _extract_apple_music_source(u)
+        elif "jiosaavn.com" in low or "saavn.com" in low:
+            res = _extract_jiosaavn_source(u)
+        else:
+            page = _fetch_url_text(u, timeout=14)
+            pl_title, songs = _extract_ldjson_playlist(page, "Playlist")
+            res = {"platform": "Web Playlist", "playlistTitle": pl_title, "songs": songs}
+        if not res.get("songs"):
+            raise ValueError("No songs found at that link. Make sure the playlist is Public, or paste the song list manually.")
+        return res
+
+    songs = _parse_song_list_text(raw_text)
+    if not songs:
+        raise ValueError("Paste at least one song name or upload a playlist CSV/TXT file.")
+    return {"platform": "Song List", "playlistTitle": "Imported Mix", "songs": songs}
+
+
+def _match_one_transfer_song(item: dict):
+    title = (item.get("title") or "").strip()
+    artist = (item.get("artist") or "").strip()
+    vid = (item.get("videoId") or "").strip()
+    dur = int(item.get("duration") or 190) or 190
+    if not title and not vid:
+        return {"matched": False, "title": title, "artist": artist}
+
+    if vid and is_video_embeddable(vid):
+        return {
+            "matched": True,
+            "videoId": vid,
+            "title": title,
+            "artist": artist or "YouTube",
+            "duration": dur,
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        }
+
+    query = f"{title} {artist}".strip() if artist else title
+    alt = find_embeddable_alternative(query, exclude_vid=vid)
+    if alt:
+        return {
+            "matched": True,
+            "videoId": alt["videoId"],
+            "title": title or alt["title"],
+            "artist": artist or alt.get("artist") or "YouTube",
+            "duration": alt.get("duration") or dur,
+            "thumbnail": alt.get("thumbnail") or f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg",
+        }
+    return {"matched": False, "title": title, "artist": artist}
+
+
+def match_transfer_batch(items: list):
+    clean = [it for it in (items or [])[:15] if isinstance(it, dict)]
+    if not clean:
+        return []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        return list(ex.map(_match_one_transfer_song, clean))
+
+
+def resolve_youtube_oembed(video_url: str):
+    oembed_url = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(video_url, safe="")
+    req = urllib.request.Request(oembed_url, headers={"User-Agent": "Mozilla/5.0"})
+    raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", "ignore")
+    return json.loads(raw)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("directory", ROOT)
+        super().__init__(*args, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        super().end_headers()
+
+    def _is_local_owner_request(self):
+        client_ip = self.client_address[0]
+        # Must be direct loopback on the owner's PC (not proxied by a cloud reverse proxy)
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        return client_ip in ("127.0.0.1", "::1") and not forwarded
+
+    def _bearer_token(self):
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        return json.loads(raw)
+
+    def _send_json(self, status: int, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/api/auth/info":
+            info = get_public_auth_info()
+            info["isLocalOwner"] = False
+            self._send_json(200, info)
+            return
+
+        if parsed.path == "/api/me":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Unauthorized"})
+                return
+            resp = {"user": user, **get_public_auth_info()}
+            if user["role"] == "owner":
+                resp.update(get_owner_meta())
+            self._send_json(200, resp)
+            return
+
+        if parsed.path == "/api/accounts":
+            token = self._bearer_token()
+            user = _get_user_for_token(token)
+            if not user or user.get("role") != "owner":
+                self._send_json(403, {"error": "Owner permission required"})
+                return
+            self._send_json(200, list_public_accounts(token))
+            return
+
+        if parsed.path == "/api/state":
+            token = self._bearer_token()
+            user = _get_user_for_token(token)
+            if not user:
+                self._send_json(401, {"error": "Unauthorized"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            since = int((qs.get("since") or ["0"])[0] or 0)
+            state = load_user_state(token, since=since)
+            self._send_json(200, state)
+            return
+
+        if parsed.path == "/api/search":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            query = (qs.get("q") or [""])[0].strip()
+            if not query:
+                self._send_json(400, {"error": "Missing query parameter q"})
+                return
+            try:
+                items = search_youtube(query, limit=12, verify_embed=True)
+                self._send_json(200, {"items": items})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc), "items": []})
+            return
+
+        if parsed.path == "/api/find-embed":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            query = (qs.get("q") or [""])[0].strip()
+            exclude_vid = (qs.get("exclude") or [""])[0].strip()
+            if not query:
+                self._send_json(400, {"error": "Missing query parameter q"})
+                return
+            try:
+                item = find_embeddable_alternative(query, exclude_vid=exclude_vid)
+                self._send_json(200, {"item": item})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc), "item": None})
+            return
+
+        if parsed.path == "/api/resolve":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            video_url = (qs.get("url") or [""])[0].strip()
+            if not video_url:
+                self._send_json(400, {"error": "Missing url"})
+                return
+            try:
+                info = resolve_youtube_oembed(video_url)
+                self._send_json(200, info)
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/api/auth/owner-auto":
+            self._send_json(403, {"error": "Sign in required on first launch."})
+            return
+
+        if parsed.path == "/api/auth/owner-key":
+            try:
+                body = self._read_json_body()
+                result, err = login_with_owner_key(body.get("ownerKey", ""))
+                if err:
+                    self._send_json(401, {"error": err})
+                    return
+                self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/owner/config":
+            token = self._bearer_token()
+            user = _get_user_for_token(token)
+            if not user or user.get("role") != "owner":
+                self._send_json(403, {"error": "Owner permission required"})
+                return
+            try:
+                body = self._read_json_body()
+                updated, err = update_owner_config(
+                    token,
+                    owner_only=body.get("ownerOnly"),
+                    new_owner_key=body.get("ownerKey"),
+                )
+                if err:
+                    self._send_json(400, {"error": err})
+                    return
+                self._send_json(200, updated)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/auth/signup":
+            try:
+                body = self._read_json_body()
+                result, err = signup_user(body.get("username", ""), body.get("password", ""))
+                if err:
+                    self._send_json(403 if "Owner" in err else 400, {"error": err})
+                    return
+                self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/auth/login":
+            try:
+                body = self._read_json_body()
+                result, err = login_user(body.get("username", ""), body.get("password", ""))
+                if err:
+                    self._send_json(401, {"error": err})
+                    return
+                self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/auth/logout":
+            logout_token(self._bearer_token())
+            self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/account/profile":
+            token = self._bearer_token()
+            user = _get_user_for_token(token)
+            if not user:
+                self._send_json(401, {"error": "Unauthorized"})
+                return
+            try:
+                body = self._read_json_body()
+                updated, err = update_user_profile(
+                    token,
+                    display_name=body.get("displayName"),
+                    bio=body.get("bio"),
+                    avatar=body.get("avatar"),
+                )
+                if err:
+                    self._send_json(400, {"error": err})
+                    return
+                self._send_json(200, {"user": updated})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/state":
+            token = self._bearer_token()
+            user = _get_user_for_token(token)
+            if not user:
+                self._send_json(401, {"error": "Unauthorized"})
+                return
+            try:
+                payload = self._read_json_body()
+                saved = save_user_state(token, payload)
+                self._send_json(200, {"ok": True, "updatedAt": saved["updatedAt"]})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/transfer/parse":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                res = parse_transfer_source(body.get("url", ""), body.get("text", ""))
+                self._send_json(200, res)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/transfer/match":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                results = match_transfer_batch(body.get("items") or [])
+                self._send_json(200, {"results": results})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        self._send_json(404, {"error": "Not found"})
+
+
+if __name__ == "__main__":
+    with STATE_LOCK:
+        init_db = _load_accounts_db()
+        print(f"OWNER PASSCODE: {init_db['config']['ownerKey']}  (Owner-Only Lock: {init_db['config']['ownerOnly']})")
+    lan_ip = get_lan_ip()
+    print(f"PC URL        : http://127.0.0.1:{PORT}")
+    print(f"MOBILE / APK  : http://{lan_ip}:{PORT}")
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.ThreadingTCPServer(("0.0.0.0", PORT), Handler) as httpd:
+        print(f"PARTY BY AKSHIT serving at http://0.0.0.0:{PORT}")
+        httpd.serve_forever()
