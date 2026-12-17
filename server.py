@@ -410,6 +410,27 @@ def logout_token(token: str):
             _save_accounts_db(db)
 
 
+def delete_user_account(token: str):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess:
+        return False, "Unauthorized"
+    uid = sess.get("uid", "")
+    if uid == firebase_sync.FIREBASE_OWNER_UID or user.get("role") == "owner":
+        return False, "Owner account cannot be deleted."
+    ok, err = firebase_sync.delete_account(uid, sess.get("idToken", ""))
+    if not ok:
+        return False, err or "Could not delete account."
+    uname = user.get("username", "")
+    if not token.startswith("fb1."):
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            db["sessions"].pop(token, None)
+            if uname in db["users"] and uname != OWNER_USERNAME:
+                del db["users"][uname]
+            _save_accounts_db(db)
+    return True, None
+
+
 def update_owner_config(token: str, owner_only=None, new_owner_key=None):
     user, sess = _get_session_for_token(token)
     if not user or not sess or sess.get("uid") != firebase_sync.FIREBASE_OWNER_UID:
@@ -532,6 +553,9 @@ def walk_video_renderers(obj):
 _EMBED_CACHE = {}
 _EMBED_CACHE_LOCK = threading.Lock()
 _EMBED_CACHE_TTL_SEC = 6 * 3600
+_SEARCH_CACHE = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+_SEARCH_CACHE_TTL_SEC = 900
 _YT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 _NON_SONG_TOKENS = (
     "making of", "breakdown", "interview", "reaction", "explained", "explaining",
@@ -699,11 +723,27 @@ def is_video_embeddable(vid: str) -> bool:
             f"https://www.youtube.com/embed/{vid}",
             headers={
                 "User-Agent": _YT_UA,
-                "Referer": "http://127.0.0.1:8765/",
+                "Referer": "https://party-by-akshit.onrender.com/",
                 "Accept-Language": "en-US,en;q=0.9",
             },
         )
-        html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", "ignore")
+        chunks = []
+        total_read = 0
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            while total_read < 180_000:
+                chunk = resp.read(16_384)
+                if not chunk:
+                    break
+                text_chunk = chunk.decode("utf-8", "ignore")
+                chunks.append(text_chunk)
+                total_read += len(chunk)
+                joined = "".join(chunks)
+                if '"embedded_player_response"' in joined and 'previewPlayabilityStatus' in joined and total_read > 24_000:
+                    # Ensure closing quote captured
+                    m = re.search(r'"embedded_player_response"\s*:\s*"((?:[^"\\]|\\.)*)"', joined)
+                    if m:
+                        break
+        html = "".join(chunks)
         m = re.search(r'"embedded_player_response"\s*:\s*"((?:[^"\\]|\\.)*)"', html)
         if m:
             raw_json = json.loads('"' + m.group(1) + '"')
@@ -718,7 +758,7 @@ def is_video_embeddable(vid: str) -> bool:
     return ok
 
 
-def _fetch_yt_search_raw(query: str, limit: int = 24, exclude_vid: str = ""):
+def _fetch_yt_search_raw(query: str, limit: int = 18, exclude_vid: str = ""):
     url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
     req = urllib.request.Request(
         url,
@@ -727,7 +767,7 @@ def _fetch_yt_search_raw(query: str, limit: int = 24, exclude_vid: str = ""):
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    html = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "ignore")
+    html = urllib.request.urlopen(req, timeout=5.5).read().decode("utf-8", "ignore")
     match = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html)
     if not match:
         return []
@@ -762,19 +802,16 @@ def _fetch_yt_search_raw(query: str, limit: int = 24, exclude_vid: str = ""):
 
 def _resolve_clean_song_embed(song_title: str, artist: str = "", target_dur: int = 0, exclude_vid: str = "", deep: bool = False):
     base_q = f"{song_title} {artist}".strip() if artist else song_title
-    queries = (
-        f"{base_q} lyrics",
-        base_q,
-        f"{song_title} bass boosted",
-        f"{base_q} dj remix",
-    ) if deep else (f"{base_q} lyrics", base_q)
+    queries = (f"{base_q} lyrics", base_q) if deep else (f"{base_q} lyrics",)
 
     pool = {}
     for q in queries:
         try:
-            for c in _fetch_yt_search_raw(q, limit=18, exclude_vid=exclude_vid):
+            for c in _fetch_yt_search_raw(q, limit=10, exclude_vid=exclude_vid):
                 if c["videoId"] not in pool:
                     pool[c["videoId"]] = c
+            if pool:
+                break
         except Exception:
             pass
     if not pool:
@@ -786,11 +823,11 @@ def _resolve_clean_song_embed(song_title: str, artist: str = "", target_dur: int
         if sc > -100:
             ranked.append((sc, c))
     ranked.sort(key=lambda x: x[0], reverse=True)
-    max_checks = 22 if deep else 12
+    max_checks = 6 if deep else 4
     top = [c for _, c in ranked[:max_checks]]
     if not top:
         return None
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), top))
     for c, ok in zip(top, checks):
         if ok:
@@ -799,88 +836,119 @@ def _resolve_clean_song_embed(song_title: str, artist: str = "", target_dur: int
 
 
 def search_youtube(query: str, limit: int = 8, verify_embed: bool = True, exclude_vid: str = ""):
-    # 1. Search official YouTube Music "Songs" catalog (zero explainers/interviews/podcasts)
-    ytm_items = []
-    try:
-        ytm_items = _search_ytmusic_songs(query, limit=min(10, limit + 2))
-    except Exception:
-        ytm_items = []
+    cache_key = f"{query.strip().lower()}:{limit}:{int(verify_embed)}:{exclude_vid}"
+    now = time.time()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < _SEARCH_CACHE_TTL_SEC:
+            return list(cached[0])
+
+    # Run official YouTube Music "Songs" search AND clean YouTube song search in parallel
+    # so cold searches finish in a single round-trip instead of sequential waterfalls.
+    song_q = query if "song" in query.lower() else f"{query} song"
+
+    def _safe_ytm():
+        try:
+            return _search_ytmusic_songs(query, limit=min(8, limit))
+        except Exception:
+            return []
+
+    def _safe_yt_raw():
+        try:
+            return _fetch_yt_search_raw(song_q, limit=14, exclude_vid=exclude_vid)
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fut_ytm = ex.submit(_safe_ytm)
+        fut_yt = ex.submit(_safe_yt_raw)
+        ytm_items = fut_ytm.result()
+        raw_yt = fut_yt.result()
+
+    candidates = []
+    seen_vids = {exclude_vid} if exclude_vid else set()
+    ytm_vids = set()
+
+    for it in ytm_items:
+        vid = it.get("videoId") or ""
+        if vid and vid not in seen_vids:
+            seen_vids.add(vid)
+            ytm_vids.add(vid)
+            candidates.append(it)
+
+    filtered_yt = [
+        c for c in raw_yt
+        if (c.get("videoId") or "") not in seen_vids and _is_clean_song_candidate(c.get("title") or "", query)
+    ]
+    ranked_yt = sorted(
+        ((_score_song_candidate(c, query, "", 0), c) for c in filtered_yt),
+        key=lambda x: x[0],
+        reverse=True,
+    )
+    for sc, c in ranked_yt:
+        if sc <= -200:
+            continue
+        vid = c.get("videoId") or ""
+        if vid and vid not in seen_vids:
+            seen_vids.add(vid)
+            candidates.append(c)
+            if len(candidates) >= min(14, limit + 6):
+                break
+
+    if not verify_embed:
+        final_res = candidates[:limit]
+        if final_res:
+            with _SEARCH_CACHE_LOCK:
+                _SEARCH_CACHE[cache_key] = (list(final_res), time.time())
+        return final_res
 
     results = []
-    used_vids = {exclude_vid} if exclude_vid else set()
-
-    if ytm_items:
-        if not verify_embed:
-            return ytm_items[:limit]
-
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            direct_ok = list(ex.map(lambda it: is_video_embeddable(it["videoId"]), ytm_items))
-
-        need_resolve = []
-        direct_good = {}
-        for idx, (it, ok) in enumerate(zip(ytm_items, direct_ok)):
+    unplayable_ytm = []
+    if candidates:
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), candidates))
+        for c, ok in zip(candidates, checks):
             if ok:
-                direct_good[idx] = it
-            elif len(need_resolve) < 5:
-                need_resolve.append((idx, it))
-
-        resolved_map = {}
-        if need_resolve:
-            def resolve_pair(pair):
-                idx, it = pair
-                alt = _resolve_clean_song_embed(
-                    it["title"],
-                    it["artist"],
-                    target_dur=it.get("duration") or 0,
-                    exclude_vid=it["videoId"],
-                    deep=(idx < 2),
-                )
-                return idx, it, alt
-
-            with ThreadPoolExecutor(max_workers=5) as ex:
-                for idx, orig, alt in ex.map(resolve_pair, need_resolve):
-                    if alt:
-                        resolved_map[idx] = {
-                            "videoId": alt["videoId"],
-                            "title": orig["title"],
-                            "artist": orig["artist"],
-                            "duration": alt.get("duration") or orig.get("duration") or 190,
-                            "durationText": alt.get("durationText") or orig.get("durationText") or "",
-                            "thumbnail": orig.get("thumbnail") or alt.get("thumbnail"),
-                        }
-
-        for idx in range(len(ytm_items)):
-            picked = direct_good.get(idx) or resolved_map.get(idx)
-            if picked and picked["videoId"] not in used_vids:
-                used_vids.add(picked["videoId"])
-                results.append(picked)
+                results.append(c)
                 if len(results) >= limit:
-                    return results
+                    break
+            elif c.get("videoId") in ytm_vids and len(unplayable_ytm) < 2:
+                unplayable_ytm.append(c)
 
-    # 2. Strict song-filtered YouTube fallback if YTM yielded fewer than 3 playable tracks
-    if len(results) < 3:
-        fallback_q = query if "song" in query.lower() else f"{query} song"
-        raw = _fetch_yt_search_raw(fallback_q, limit=24, exclude_vid=exclude_vid)
-        filtered = [c for c in raw if c["videoId"] not in used_vids and _is_clean_song_candidate(c["title"], query)]
-        ranked = sorted(
-            ((_score_song_candidate(c, query, "", 0), c) for c in filtered),
-            key=lambda x: x[0],
-            reverse=True,
-        )
-        top_fb = [c for sc, c in ranked[:14] if sc > -200]
-        if not verify_embed:
-            results.extend(top_fb)
-        elif top_fb:
-            with ThreadPoolExecutor(max_workers=8) as ex:
-                checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), top_fb))
-            for c, ok in zip(top_fb, checks):
-                if ok and c["videoId"] not in used_vids:
-                    used_vids.add(c["videoId"])
-                    results.append(c)
+    # Rare fallback: if fewer than 2 playable tracks survived and YTM had blocked art tracks,
+    # try targeted single-hop embed resolution for at most 2 tracks.
+    if len(results) < 2 and unplayable_ytm:
+        used_res = {r["videoId"] for r in results} | ({exclude_vid} if exclude_vid else set())
+
+        def resolve_one(orig):
+            return orig, _resolve_clean_song_embed(
+                orig["title"],
+                orig["artist"],
+                target_dur=orig.get("duration") or 0,
+                exclude_vid=orig["videoId"],
+                deep=False,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            for orig, alt in ex.map(resolve_one, unplayable_ytm):
+                if alt and alt["videoId"] not in used_res:
+                    used_res.add(alt["videoId"])
+                    results.append({
+                        "videoId": alt["videoId"],
+                        "title": orig["title"],
+                        "artist": orig["artist"],
+                        "duration": alt.get("duration") or orig.get("duration") or 190,
+                        "durationText": alt.get("durationText") or orig.get("durationText") or "",
+                        "thumbnail": orig.get("thumbnail") or alt.get("thumbnail"),
+                    })
                     if len(results) >= limit:
                         break
 
-    return results[:limit]
+    final_res = results[:limit]
+    if final_res:
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE[cache_key] = (list(final_res), time.time())
+    return final_res
 
 
 def find_embeddable_alternative(query: str, exclude_vid: str = ""):
@@ -1320,7 +1388,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": "Missing query parameter q"})
                 return
             try:
-                items = search_youtube(query, limit=12, verify_embed=True)
+                items = search_youtube(query, limit=8, verify_embed=True)
                 self._send_json(200, {"items": items})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc), "items": []})
@@ -1452,6 +1520,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(200, {"user": updated})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/account/delete":
+            token = self._bearer_token()
+            ok, err = delete_user_account(token)
+            if not ok:
+                status = 401 if err == "Unauthorized" else 403 if "Owner" in (err or "") else 400
+                self._send_json(status, {"error": err or "Could not delete account."})
+                return
+            self._send_json(200, {"ok": True})
             return
 
         if parsed.path == "/api/state":

@@ -306,3 +306,24 @@ def save_state(uid: str, id_token: str, payload: dict):
         timeout=15,
     )
     return state_obj
+
+
+def delete_account(uid: str, id_token: str):
+    if not uid or uid == FIREBASE_OWNER_UID:
+        return False, "Owner account cannot be deleted."
+    tok_q = urllib.parse.quote(id_token)
+    for path in (f"/userStates/{uid}.json?auth={tok_q}", f"/directory/{uid}.json?auth={tok_q}"):
+        try:
+            _http_json(f"{FIREBASE_DB_URL}{path}", method="DELETE", timeout=10)
+        except Exception:
+            pass
+    try:
+        _http_json(
+            f"https://identitytoolkit.googleapis.com/v1/accounts:delete?key={FIREBASE_API_KEY}",
+            method="POST",
+            payload={"idToken": id_token},
+            timeout=10,
+        )
+        return True, None
+    except Exception as exc:
+        return False, _friendly_auth_error(str(exc), is_owner=False)

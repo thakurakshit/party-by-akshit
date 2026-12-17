@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=32" />
+  <link rel="stylesheet" href="./styles.css?v=33" />
 </head>
 <body data-theme="cyber-neon">
   <!-- Subtle ambient glow -->
@@ -509,9 +509,17 @@
         </div>
 
         <div class="row-actions" style="flex-wrap:wrap">
-          <a href="/PARTY-BY-AKSHIT.apk" download="PARTY-BY-AKSHIT.apk" class="btn btn-primary" style="text-decoration:none; width:100%;">
+          <a href="https://github.com/thakurakshit/party-by-akshit/releases/latest/download/PARTY-BY-AKSHIT.apk" target="_blank" rel="noopener" class="btn btn-primary" style="text-decoration:none; width:100%;">
             Download Android App (.apk)
           </a>
+        </div>
+
+        <div class="danger-zone-box" id="deleteAccountSection">
+          <div class="danger-zone-title">Account</div>
+          <div class="danger-zone-row">
+            <span class="danger-zone-note" id="deleteAccountHint">Permanently delete your account, saved playlists, and login from Website &amp; APK.</span>
+            <button type="button" class="btn btn-danger btn-sm" id="deleteMyAccountBtn">Delete Account</button>
+          </div>
         </div>
       </div>
       <div class="modal-foot">
@@ -847,6 +855,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=32"></script>
+  <script type="module" src="./src/app.js?v=33"></script>
 </body>
 </html>
