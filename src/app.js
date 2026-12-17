@@ -287,9 +287,15 @@ function renderSongResultRows(listEl, items, onPlayed = null) {
   }
 }
 
+let activeSearchAbort = null;
+
 async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
   const q = query.trim();
   if (!q) return;
+
+  if (activeSearchAbort) activeSearchAbort.abort();
+  activeSearchAbort = new AbortController();
+  const { signal } = activeSearchAbort;
 
   const list = inlineMode ? $('mobSearchResultsList') : $('searchResultsList');
   const label = inlineMode ? $('mobSearchStatusLabel') : $('srStatusLabel');
@@ -304,7 +310,7 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
   list.innerHTML = '<div class="empty-state" style="padding:12px">Searching songs...</div>';
 
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { headers: authHeaders() });
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
     const data = await res.json();
     const items = data.items || [];
     label.textContent = items.length ? `Results for "${q}"` : `No songs found for "${q}"`;
@@ -312,6 +318,7 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
       if (!inlineMode) $('searchResultsDrawer').hidden = true;
     });
   } catch (err) {
+    if (err.name === 'AbortError') return;
     label.textContent = 'Search error';
     list.innerHTML = `<div class="empty-state" style="padding:12px">${escapeHtml(err.message)}</div>`;
   }
@@ -1679,6 +1686,39 @@ function bindEvents() {
 
   $('refreshOwnerAccountsBtn').onclick = () => loadOwnerAccounts(true);
 
+  $('deleteMyAccountBtn').onclick = async () => {
+    if (state.currentUser?.role === 'owner') {
+      showToast('Owner account cannot be deleted.');
+      return;
+    }
+    const ok = window.confirm('Delete your account permanently? Your saved playlists and login will be removed from both Website and APK.');
+    if (!ok) return;
+    const btn = $('deleteMyAccountBtn');
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = 'Deleting...';
+    try {
+      const res = await fetch('/api/account/delete', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Could not delete account');
+        return;
+      }
+      if ($('customizerModal')?.open) $('customizerModal').close();
+      localStorage.removeItem(USER_KEY);
+      await handleSignOut(false);
+      showToast('Account deleted permanently.');
+    } catch (_) {
+      showToast('Network error deleting account');
+    } finally {
+      btn.disabled = state.currentUser?.role === 'owner';
+      btn.textContent = prevText;
+    }
+  };
+
   $('copyOwnerLinkBtn').onclick = async () => {
     const key = state.ownerKey || $('ownerKeyInput').value.trim();
     const isLocalHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
@@ -2426,9 +2466,13 @@ async function enterAppForUser(user, meta = {}) {
     $('ownerOnlyToggle').checked = Boolean(state.ownerOnly);
     if (state.ownerKey) $('ownerKeyInput').value = state.ownerKey;
     loadOwnerAccounts();
+    $('deleteMyAccountBtn').disabled = true;
+    $('deleteAccountHint').textContent = 'Owner account stays active to manage Website & APK accounts.';
   } else {
     $('ownerAccountsList').innerHTML = '';
     $('ownerTotalAccountsBadge').textContent = '0 Total';
+    $('deleteMyAccountBtn').disabled = false;
+    $('deleteAccountHint').textContent = 'Permanently delete your account, saved playlists, and login from Website & APK.';
   }
 
   $('authScreen').hidden = true;
