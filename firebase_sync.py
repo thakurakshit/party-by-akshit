@@ -85,6 +85,7 @@ def _normalize_profile(uid: str, username: str, dir_entry: dict | None) -> dict:
     is_owner = (uid == FIREBASE_OWNER_UID)
     entry = dir_entry if isinstance(dir_entry, dict) else {}
     clean_user = "owner" if is_owner else (entry.get("username") or username or "user").strip().lower()
+    created_at = int(entry.get("createdAt") or int(time.time() * 1000))
     return {
         "uid": uid,
         "accountId": entry.get("accountId") or _derive_account_id(uid, is_owner),
@@ -94,8 +95,39 @@ def _normalize_profile(uid: str, username: str, dir_entry: dict | None) -> dict:
         "avatar": entry.get("avatar") or "",
         "role": "owner" if is_owner else "user",
         "platform": entry.get("platform") or "web",
-        "createdAt": int(entry.get("createdAt") or int(time.time() * 1000)),
+        "createdAt": created_at,
+        "lastSeenAt": int(entry.get("lastSeenAt") or created_at),
     }
+
+
+def is_uid_deleted(uid: str, id_token: str) -> bool:
+    if not uid or not id_token or uid == FIREBASE_OWNER_UID:
+        return False
+    try:
+        res = _http_json(
+            f"{FIREBASE_DB_URL}/config/deletedUids/{uid}.json?auth={urllib.parse.quote(id_token)}",
+            timeout=5,
+        )
+        return bool(res)
+    except Exception:
+        return False
+
+
+def touch_last_seen(uid: str, id_token: str, platform: str = ""):
+    if not uid or not id_token:
+        return
+    try:
+        patch = {"lastSeenAt": int(time.time() * 1000)}
+        if platform:
+            patch["lastPlatform"] = platform
+        _http_json(
+            f"{FIREBASE_DB_URL}/directory/{uid}.json?auth={urllib.parse.quote(id_token)}",
+            method="PATCH",
+            payload=patch,
+            timeout=5,
+        )
+    except Exception:
+        pass
 
 
 def signup(username: str, password: str, platform: str = "web"):
@@ -116,6 +148,7 @@ def signup(username: str, password: str, platform: str = "web"):
     id_token = auth["idToken"]
     refresh_token = auth["refreshToken"]
     expires_at = int(time.time() * 1000) + int(auth.get("expiresIn") or 3600) * 1000
+    now_ms = int(time.time() * 1000)
     profile = {
         "uid": uid,
         "accountId": _derive_account_id(uid, is_owner=False),
@@ -125,7 +158,8 @@ def signup(username: str, password: str, platform: str = "web"):
         "avatar": "",
         "role": "user",
         "platform": platform,
-        "createdAt": int(time.time() * 1000),
+        "createdAt": now_ms,
+        "lastSeenAt": now_ms,
     }
     _http_json(
         f"{FIREBASE_DB_URL}/directory/{uid}.json?auth={urllib.parse.quote(id_token)}",
@@ -161,6 +195,19 @@ def login(username: str, password: str, platform: str = "web", is_owner_prompt: 
     refresh_token = auth["refreshToken"]
     expires_at = int(time.time() * 1000) + int(auth.get("expiresIn") or 3600) * 1000
 
+    # If the Owner previously deleted this user, purge their Firebase Auth credential cleanly now
+    if is_uid_deleted(uid, id_token):
+        try:
+            _http_json(
+                f"{FIREBASE_DB_URL}/config/deletedUids/{uid}.json?auth={urllib.parse.quote(id_token)}",
+                method="DELETE",
+                timeout=6,
+            )
+        except Exception:
+            pass
+        delete_account(uid, id_token)
+        return None, "This account was deleted by the Owner."
+
     dir_entry = None
     try:
         dir_entry = _http_json(f"{FIREBASE_DB_URL}/directory/{uid}.json?auth={urllib.parse.quote(id_token)}")
@@ -168,6 +215,8 @@ def login(username: str, password: str, platform: str = "web", is_owner_prompt: 
         dir_entry = None
 
     profile = _normalize_profile(uid, username, dir_entry)
+    now_ms = int(time.time() * 1000)
+    profile["lastSeenAt"] = now_ms
     if not isinstance(dir_entry, dict) or not dir_entry.get("username"):
         try:
             to_save = dict(profile)
@@ -179,6 +228,8 @@ def login(username: str, password: str, platform: str = "web", is_owner_prompt: 
             )
         except Exception:
             pass
+    else:
+        touch_last_seen(uid, id_token, platform=platform)
 
     return {
         "uid": uid,
@@ -261,6 +312,7 @@ def list_directory(id_token: str):
             if isinstance(entry, dict):
                 prof = _normalize_profile(uid, entry.get("username", ""), entry)
                 accounts.append({
+                    "uid": uid,
                     "accountId": prof["accountId"],
                     "username": prof["username"],
                     "displayName": prof["displayName"],
@@ -268,8 +320,9 @@ def list_directory(id_token: str):
                     "role": prof["role"],
                     "platform": prof.get("platform") or "web",
                     "createdAt": prof["createdAt"],
+                    "lastSeenAt": prof["lastSeenAt"],
                 })
-    accounts.sort(key=lambda a: a.get("createdAt", 0))
+    accounts.sort(key=lambda a: (0 if a.get("role") == "owner" else 1, -int(a.get("lastSeenAt") or a.get("createdAt") or 0)))
     return {"total": len(accounts), "accounts": accounts}
 
 
@@ -327,3 +380,22 @@ def delete_account(uid: str, id_token: str):
         return True, None
     except Exception as exc:
         return False, _friendly_auth_error(str(exc), is_owner=False)
+
+
+def delete_account_by_owner(owner_id_token: str, target_uid: str):
+    clean_uid = (target_uid or "").strip()
+    if not clean_uid or clean_uid == FIREBASE_OWNER_UID:
+        return False, "Owner account cannot be deleted."
+    tok_q = urllib.parse.quote(owner_id_token)
+    try:
+        _http_json(
+            f"{FIREBASE_DB_URL}/config/deletedUids/{clean_uid}.json?auth={tok_q}",
+            method="PUT",
+            payload=True,
+            timeout=10,
+        )
+        _http_json(f"{FIREBASE_DB_URL}/userStates/{clean_uid}.json?auth={tok_q}", method="DELETE", timeout=10)
+        _http_json(f"{FIREBASE_DB_URL}/directory/{clean_uid}.json?auth={tok_q}", method="DELETE", timeout=10)
+        return True, None
+    except Exception as exc:
+        return False, _friendly_auth_error(str(exc), is_owner=True)

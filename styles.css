@@ -3239,6 +3239,19 @@ body.wv-nav-inset .toast-stack {
   background: rgba(30, 215, 96, 0.16);
   color: #1ed760;
 }
+.owner-last-seen {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+.owner-last-seen.is-live {
+  color: #1ed760;
+  font-weight: 700;
+}
+.owner-del-acct-btn {
+  padding: 3px 8px;
+  font-size: 0.66rem;
+  border-radius: 7px;
+}
 .danger-zone-box {
   margin-top: 4px;
   padding: 12px;

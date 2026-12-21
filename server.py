@@ -200,7 +200,7 @@ def _get_session_for_token(token: str):
 
         uid = verified["uid"]
         is_owner = (uid == firebase_sync.FIREBASE_OWNER_UID)
-        if not is_owner and firebase_sync.get_owner_only():
+        if not is_owner and (firebase_sync.get_owner_only() or firebase_sync.is_uid_deleted(uid, id_tok)):
             return None, None
 
         user = dict(stateless.get("user") or {})
@@ -228,10 +228,10 @@ def _get_session_for_token(token: str):
             return None, None
         sess_copy = dict(sess)
 
-    # Check global ownerOnly lock
+    # Check global ownerOnly lock or owner deletion
     uid = sess_copy["uid"]
     is_owner = (uid == firebase_sync.FIREBASE_OWNER_UID)
-    if not is_owner and firebase_sync.get_owner_only():
+    if not is_owner and (firebase_sync.get_owner_only() or firebase_sync.is_uid_deleted(uid, sess_copy.get("idToken", ""))):
         return None, None
 
     # Auto-refresh Firebase idToken before 1h expiry
@@ -431,6 +431,13 @@ def delete_user_account(token: str):
     return True, None
 
 
+def delete_account_as_owner(token: str, target_uid: str):
+    user, sess = _get_session_for_token(token)
+    if not user or not sess or sess.get("uid") != firebase_sync.FIREBASE_OWNER_UID or user.get("role") != "owner":
+        return False, "Owner permission required."
+    return firebase_sync.delete_account_by_owner(sess.get("idToken", ""), target_uid)
+
+
 def update_owner_config(token: str, owner_only=None, new_owner_key=None):
     user, sess = _get_session_for_token(token)
     if not user or not sess or sess.get("uid") != firebase_sync.FIREBASE_OWNER_UID:
@@ -514,10 +521,31 @@ def get_owner_meta():
     }
 
 
+_LAST_SEEN_CACHE = {}
+_LAST_SEEN_LOCK = threading.Lock()
+
+
+def _maybe_touch_last_seen(uid: str, id_token: str, force: bool = False):
+    if not uid or not id_token:
+        return
+    now = time.time()
+    if not force:
+        with _LAST_SEEN_LOCK:
+            prev = _LAST_SEEN_CACHE.get(uid, 0)
+            if now - prev < 45:
+                return
+            _LAST_SEEN_CACHE[uid] = now
+    else:
+        with _LAST_SEEN_LOCK:
+            _LAST_SEEN_CACHE[uid] = now
+    firebase_sync.touch_last_seen(uid, id_token, platform="web")
+
+
 def load_user_state(token: str, since: int = 0):
     user, sess = _get_session_for_token(token)
     if not user or not sess or sess.get("localOnly"):
         return {"changed": True, "updatedAt": 0, "tracks": [], "crates": [], "settings": None}
+    _maybe_touch_last_seen(sess["uid"], sess["idToken"], force=False)
     return firebase_sync.load_state_if_newer(sess["uid"], sess["idToken"], since=since)
 
 
@@ -525,6 +553,7 @@ def save_user_state(token: str, payload: dict):
     user, sess = _get_session_for_token(token)
     if not user or not sess or sess.get("localOnly"):
         return None
+    _maybe_touch_last_seen(sess["uid"], sess["idToken"], force=True)
     return firebase_sync.save_state(sess["uid"], sess["idToken"], payload)
 
 
@@ -1560,10 +1589,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/me":
-            user = _get_user_for_token(self._bearer_token())
-            if not user:
+            token = self._bearer_token()
+            user, sess = _get_session_for_token(token)
+            if not user or not sess:
                 self._send_json(401, {"error": "Unauthorized"})
                 return
+            _maybe_touch_last_seen(sess.get("uid", ""), sess.get("idToken", ""), force=True)
             resp = {"user": user, **get_public_auth_info()}
             if user["role"] == "owner":
                 resp.update(get_owner_meta())
@@ -1697,6 +1728,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     self._send_json(400, {"error": err})
                     return
                 self._send_json(200, updated)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/owner/account/delete":
+            token = self._bearer_token()
+            try:
+                body = self._read_json_body()
+                target_uid = (body.get("uid") or "").strip()
+                ok, err = delete_account_as_owner(token, target_uid)
+                if not ok:
+                    status = 403 if "Owner" in (err or "") else 400
+                    self._send_json(status, {"error": err or "Could not delete user account."})
+                    return
+                self._send_json(200, {"ok": True, "uid": target_uid})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return
