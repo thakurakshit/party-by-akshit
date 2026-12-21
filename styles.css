@@ -429,17 +429,19 @@ html, body {
   margin-top: 4px;
 }
 
-/* Background YouTube Dual-Deck Mount (sized >=200px so iOS/CarPlay Safari does not throttle) */
+/* Background YouTube Dual-Deck Mount (240x135 DOM size keeps iOS/CarPlay playback alive, clipped 100% invisible) */
 #ytDecksMount {
   position: fixed;
-  bottom: 0;
-  right: 0;
+  top: 0;
+  left: 0;
   width: 240px;
   height: 135px;
   overflow: hidden;
-  opacity: 0.008;
+  opacity: 0.005;
+  clip-path: inset(50%);
+  -webkit-clip-path: inset(50%);
   pointer-events: none;
-  z-index: -1;
+  z-index: -10;
 }
 
 /* Topbar with Home + Center Search */
