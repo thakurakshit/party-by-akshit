@@ -457,7 +457,7 @@ export class AutoDJEngine {
       }
       return Number.isFinite(t) ? t : (deck.pausedAt || 0);
     }
-    if (!deck.isPlaying) return deck.pausedAt || 0;
+    if (!deck.isPlaying || !this.ctx || !deck.source) return deck.pausedAt || 0;
     return Math.min(deck.duration, Math.max(0, this.ctx.currentTime - deck.startCtxTime + deck.startOffset));
   }
 
