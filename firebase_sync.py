@@ -206,7 +206,7 @@ def login(username: str, password: str, platform: str = "web", is_owner_prompt: 
         except Exception:
             pass
         delete_account(uid, id_token)
-        return None, "This account was deleted by the Owner."
+        return None, "Invalid username or password."
 
     dir_entry = None
     try:
