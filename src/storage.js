@@ -11,8 +11,8 @@ export const DEFAULT_SETTINGS = {
   theme: 'cyber-neon',
   accentColor: '',
   visualizerStyle: 'bars',
-  playMode: 'hook', // 'hook' (Option 1: Auto-DJ Mix) | 'full' (Option 2: Play Full Music by Your Will)
-  fullAutoContinue: false, // In 'full' mode: false = play chosen song & stop, true = continue to next full song
+  playMode: 'full', // 'full' (default: Play Full Music + auto-mix into next) | 'hook' (Auto-DJ Hook Mix)
+  fullAutoContinue: true,
   hookDuration: 35,
   crossfadeSec: 6,
   transitionStyle: 'bass-swap', // 'bass-swap' | 'crossfade' | 'filter-sweep' | 'echo-drop' | 'hard-cut'

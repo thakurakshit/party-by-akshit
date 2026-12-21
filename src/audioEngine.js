@@ -48,10 +48,12 @@ export class AutoDJEngine {
     this.ytFadeInterval = null;
     this.monitorInterval = null;
     this.crossfader = 0; // 0 = Deck A, 100 = Deck B
+    this.sleepOnTrackEnd = false;
+    this.onSleepTrackEnded = null;
 
     this.settings = {
-      playMode: 'hook',
-      fullAutoContinue: false,
+      playMode: 'full',
+      fullAutoContinue: true,
       hookDuration: 35,
       crossfadeSec: 6,
       transitionStyle: 'bass-swap',
@@ -240,13 +242,7 @@ export class AutoDJEngine {
               deck.isPlaying = false;
               deck.ytPlaying = false;
               if (deck.id === this.activeDeckId && !this.isTransitioning) {
-                const isManualStop = this.settings.playMode === 'full' && !this.settings.fullAutoContinue;
-                if (!isManualStop) {
-                  this.triggerMixNext(1.2);
-                } else {
-                  deck.pausedAt = deck.duration;
-                  this._emitState();
-                }
+                this.triggerMixNext(1.2);
               }
             }
           },
@@ -404,8 +400,8 @@ export class AutoDJEngine {
     if (dur <= 0) return 0;
 
     const isFull = this.settings.playMode === 'full' || deck.track.playFullDefault || deck.playFullOverride;
-    if (isFull && !this.settings.fullAutoContinue && this.settings.playMode === 'full') {
-      return 0; // Manual / Play-by-will: play completely to the end without auto-mixing
+    if (isFull && this.sleepOnTrackEnd) {
+      return 0; // Finish song cleanly when Sleep Timer "End of Song" is armed
     }
 
     const fade = Math.min(this.settings.crossfadeSec, dur * 0.35);
@@ -493,9 +489,7 @@ export class AutoDJEngine {
           deck.isPlaying = false;
           deck.pausedAt = deck.duration;
           if (deck.id === this.activeDeckId && !this.isTransitioning) {
-            const isManualStop = this.settings.playMode === 'full' && !this.settings.fullAutoContinue;
-            if (!isManualStop) this.triggerMixNext(0.8);
-            else this._emitState();
+            this.triggerMixNext(0.8);
           }
         }
       };
@@ -515,9 +509,7 @@ export class AutoDJEngine {
           deck.isPlaying = false;
           deck.pausedAt = deck.duration;
           if (deck.id === this.activeDeckId && !this.isTransitioning) {
-            const isManualStop = this.settings.playMode === 'full' && !this.settings.fullAutoContinue;
-            if (!isManualStop) this.triggerMixNext(0.8);
-            else this._emitState();
+            this.triggerMixNext(0.8);
           }
         }
       };
@@ -699,6 +691,18 @@ export class AutoDJEngine {
   }
 
   async triggerMixNext(overrideDurationSec = null) {
+    if (this.sleepOnTrackEnd) {
+      this.sleepOnTrackEnd = false;
+      this._cancelPendingTransition();
+      const active = this.decks[this.activeDeckId];
+      if (active) {
+        this._stopDeckSource(active);
+        active.pausedAt = active.duration || 0;
+      }
+      this._emitState();
+      this.onSleepTrackEnded?.();
+      return;
+    }
     if (this.isTransitioning) return;
 
     const outDeck = this.decks[this.activeDeckId];
