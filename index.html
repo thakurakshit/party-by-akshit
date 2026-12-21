@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=34" />
+  <link rel="stylesheet" href="./styles.css?v=35" />
 </head>
 <body data-theme="cyber-neon">
   <!-- Subtle ambient glow -->
@@ -89,6 +89,10 @@
         <div class="search-results-drawer" id="searchResultsDrawer" hidden>
           <div class="sr-head">
             <span id="srStatusLabel">Search Results</span>
+            <div class="src-pill-group" id="deskSourceSwitch" role="group" aria-label="Stream Source">
+              <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn</button>
+              <button type="button" class="src-pill" data-source="youtube">YouTube</button>
+            </div>
             <button type="button" class="sr-close" id="closeSearchResultsBtn">&times;</button>
           </div>
           <div class="sr-list" id="searchResultsList"></div>
@@ -106,7 +110,6 @@
         </button>
       </div>
       <div class="topbar-actions">
-        <button class="btn btn-ghost btn-sm" id="openAddMusicBtn">+ Link</button>
         <div class="profile-menu-wrap" id="profileMenuWrap">
           <button type="button" class="user-chip-btn" id="openAccountChip" aria-haspopup="true" aria-expanded="false">
             <span class="user-chip-avatar" id="topUserAvatar">A</span>
@@ -116,6 +119,7 @@
           <div class="profile-dropdown" id="profileDropdownMenu" role="menu">
             <button type="button" class="pd-item" id="menuProfileBtn" role="menuitem">👤 Profile</button>
             <button type="button" class="pd-item" id="menuSettingsBtn" role="menuitem">⚙️ Settings</button>
+            <button type="button" class="pd-item" id="openAddMusicBtn" role="menuitem">🔗 Add Link / Upload</button>
             <div class="pd-divider"></div>
             <button type="button" class="pd-item pd-danger" id="menuSignOutBtn" role="menuitem">🚪 Sign Out</button>
           </div>
@@ -205,7 +209,10 @@
       <div id="searchBrowseView" class="search-browse-view" hidden>
         <div class="sb-top-head">
           <h2>Search</h2>
-          <span class="sb-sub-hint">Songs &amp; Music Only</span>
+          <div class="src-pill-group" id="mobSourceSwitch" role="group" aria-label="Stream Source">
+            <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn HD</button>
+            <button type="button" class="src-pill" data-source="youtube">YouTube</button>
+          </div>
         </div>
 
         <form id="mobSearchForm" class="sb-search-bar">
@@ -451,6 +458,14 @@
               <option value="peak">Peak Party Only</option>
               <option value="banger">Only Bangers</option>
               <option value="journey">Dynamic Set (Warmup → Bangers)</option>
+            </select>
+          </label>
+
+          <label class="field-block">
+            <span>Music Stream Source</span>
+            <select id="streamSourceSelect">
+              <option value="jiosaavn">JioSaavn (HD Audio • Best for CarPlay)</option>
+              <option value="youtube">YouTube (All Videos &amp; Remixes)</option>
             </select>
           </label>
 
@@ -784,10 +799,11 @@
       </button>
     </div>
 
-    <div class="mfp-artwork-stage">
+    <div class="mfp-artwork-stage" id="mfpArtworkStage">
       <div class="mfp-art-box" id="mfpArtBox">
         <span id="mfpArtFallback">♫</span>
       </div>
+      <span class="mfp-vol-hint" id="mfpVolHint">Slide ↕ Volume</span>
     </div>
 
     <div class="mfp-track-row">
@@ -855,10 +871,25 @@
       <div class="mfp-more-strip" id="mfpMoreGrid"></div>
     </div>
   </section>
+
+  <!-- BitChord-Style Vertical Volume Slide Animation HUD -->
+  <div id="volumeGestureHud" class="vol-hud vol-3" aria-hidden="true">
+    <div class="vol-hud-pct" id="volHudPct">90%</div>
+    <div class="vol-hud-track">
+      <div class="vol-hud-fill" id="volHudFill" style="height: 90%"></div>
+    </div>
+    <div class="vol-hud-icon" id="volHudIcon">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+        <path d="M14 3.23v17.54c0 .44-.5.69-.85.42L7.7 16.5H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3.7l5.45-4.69c.35-.27.85-.02.85.42z"/>
+        <path class="vol-wave-1" d="M16.5 8.5a4.5 4.5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path class="vol-wave-2" d="M19 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </div>
+  </div>
   </div> <!-- end #appShell -->
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=34"></script>
+  <script type="module" src="./src/app.js?v=35"></script>
 </body>
 </html>

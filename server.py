@@ -951,6 +951,81 @@ def search_youtube(query: str, limit: int = 8, verify_embed: bool = True, exclud
     return final_res
 
 
+def _resolve_jiosaavn_song(item: dict):
+    """Resolve a JioSaavn search entry into a direct CORS-open 320/160kbps AAC audio stream."""
+    mi = item.get("more_info") or {}
+    enc = mi.get("encrypted_media_url") or ""
+    sid = str(item.get("id") or "")
+    if not enc or not sid:
+        return None
+    try:
+        auth_u = (
+            "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken"
+            f"&url={urllib.parse.quote(enc)}&bitrate=160&api_version=4&_format=json&ctx=web6dot0&_marker=0"
+        )
+        req = urllib.request.Request(auth_u, headers={"User-Agent": _YT_UA})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        raw_url = (data.get("auth_url") or "").split("?")[0]
+        if not raw_url:
+            return None
+        cdn_url = raw_url.replace("https://web.saavncdn.com/", "https://aac.saavncdn.com/")
+        if str(mi.get("320kbps", "")).lower() == "true":
+            cdn_url = cdn_url.replace("_96.mp4", "_320.mp4").replace("_160.mp4", "_320.mp4")
+        else:
+            cdn_url = cdn_url.replace("_96.mp4", "_160.mp4")
+
+        dur = int(mi.get("duration") or 190) if str(mi.get("duration") or "").isdigit() else 190
+        dur_text = f"{dur // 60}:{dur % 60:02d}"
+        artist_map = ((mi.get("artistMap") or {}).get("primary_artists") or [])
+        artist = ", ".join(html_lib.unescape(a.get("name", "")) for a in artist_map if a.get("name"))
+        if not artist:
+            raw_sub = html_lib.unescape(item.get("subtitle") or "")
+            artist = raw_sub.split(" - ")[0].strip() or "JioSaavn"
+        thumb = (item.get("image") or "").replace("-150x150", "-500x500").replace("150x150", "500x500")
+        return {
+            "videoId": f"saavn:{sid}",
+            "saavnId": sid,
+            "title": html_lib.unescape(item.get("title") or "Unknown Song"),
+            "artist": artist,
+            "duration": dur,
+            "durationText": dur_text,
+            "thumbnail": thumb,
+            "url": cdn_url,
+            "sourceType": "audio",
+            "streamSource": "jiosaavn",
+        }
+    except Exception:
+        return None
+
+
+def search_jiosaavn(query: str, limit: int = 8):
+    cache_key = f"jiosaavn:{query.strip().lower()}:{limit}"
+    now = time.time()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < _SEARCH_CACHE_TTL_SEC:
+            return list(cached[0])
+
+    q = urllib.parse.quote(query.strip())
+    url = (
+        f"https://www.jiosaavn.com/api.php?__call=search.getResults"
+        f"&p=1&q={q}&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": _YT_UA})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8", "ignore"))
+    rows = [r for r in (data.get("results") or []) if r.get("type") == "song"][:limit]
+    if not rows:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        resolved = [r for r in ex.map(_resolve_jiosaavn_song, rows) if r]
+    if resolved:
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE[cache_key] = (list(resolved), time.time())
+    return resolved
+
+
 def find_embeddable_alternative(query: str, exclude_vid: str = ""):
     q_low = query.lower()
     queries = [
@@ -1384,14 +1459,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             query = (qs.get("q") or [""])[0].strip()
+            source = (qs.get("source") or ["youtube"])[0].strip().lower()
             if not query:
                 self._send_json(400, {"error": "Missing query parameter q"})
                 return
             try:
-                items = search_youtube(query, limit=8, verify_embed=True)
-                self._send_json(200, {"items": items})
+                items = search_jiosaavn(query, limit=8) if source == "jiosaavn" else search_youtube(query, limit=8, verify_embed=True)
+                self._send_json(200, {"items": items, "source": source})
             except Exception as exc:
-                self._send_json(500, {"error": str(exc), "items": []})
+                self._send_json(500, {"error": str(exc), "items": [], "source": source})
             return
 
         if parsed.path == "/api/find-embed":
