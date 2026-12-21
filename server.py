@@ -1085,6 +1085,86 @@ def search_by_source(query: str, source: str = "jiosaavn", limit: int = 8):
     return yt_res
 
 
+def get_search_suggestions(query: str, source: str = "jiosaavn"):
+    q_clean = (query or "").strip()
+    if not q_clean:
+        return {"queries": [], "songs": []}
+    cache_key = f"suggest:{q_clean.lower()}:{source}"
+    now = time.time()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < _SEARCH_CACHE_TTL_SEC:
+            return cached[0]
+
+    def _fetch_yt_suggest():
+        try:
+            u = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=" + urllib.parse.quote(q_clean)
+            req = urllib.request.Request(u, headers={"User-Agent": _YT_UA})
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            raw_list = data[1] if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list) else []
+            return [str(x).strip() for x in raw_list if str(x).strip()][:6]
+        except Exception:
+            return []
+
+    def _fetch_saavn_auto():
+        try:
+            u = (
+                "https://www.jiosaavn.com/api.php?__call=autocomplete.get"
+                "&_format=json&_marker=0&cc=in&includeMetaTags=1&query=" + urllib.parse.quote(q_clean)
+            )
+            req = urllib.request.Request(u, headers={"User-Agent": _YT_UA})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            songs_raw = ((data.get("songs") or {}).get("data") or [])
+            seen = set()
+            out = []
+            for s in songs_raw:
+                title = html_lib.unescape(s.get("title") or "").strip()
+                if not title or title.lower() in seen:
+                    continue
+                seen.add(title.lower())
+                mi = s.get("more_info") or {}
+                artist = html_lib.unescape(mi.get("primary_artists") or mi.get("singers") or s.get("description") or "").strip()
+                thumb = (s.get("image") or "").replace("50x50", "150x150").replace("150x150", "300x300")
+                out.append({
+                    "id": str(s.get("id") or ""),
+                    "title": title,
+                    "artist": artist,
+                    "thumbnail": thumb,
+                    "query": f"{title} {artist.split(',')[0].strip()}".strip(),
+                })
+                if len(out) >= 5:
+                    break
+            return out
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_yt = ex.submit(_fetch_yt_suggest)
+        f_sv = ex.submit(_fetch_saavn_auto)
+        yt_queries = f_yt.result()
+        saavn_songs = f_sv.result()
+
+    # Combine prefix-matching song titles + YT autocomplete queries cleanly
+    merged_q = []
+    seen_q = set()
+    for s in saavn_songs:
+        t = s["title"]
+        if t.lower() not in seen_q:
+            seen_q.add(t.lower())
+            merged_q.append(t)
+    for q_item in yt_queries:
+        if q_item.lower() not in seen_q:
+            seen_q.add(q_item.lower())
+            merged_q.append(q_item)
+
+    res = {"queries": merged_q[:7], "songs": saavn_songs}
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE[cache_key] = (res, time.time())
+    return res
+
+
 def find_embeddable_alternative(query: str, exclude_vid: str = ""):
     q_low = query.lower()
     queries = [
@@ -1509,6 +1589,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             since = int((qs.get("since") or ["0"])[0] or 0)
             state = load_user_state(token, since=since)
             self._send_json(200, state)
+            return
+
+        if parsed.path == "/api/suggest":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            query = (qs.get("q") or [""])[0].strip()
+            source = (qs.get("source") or ["jiosaavn"])[0].strip().lower()
+            try:
+                res = get_search_suggestions(query, source=source)
+                self._send_json(200, res)
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc), "queries": [], "songs": []})
             return
 
         if parsed.path == "/api/search":

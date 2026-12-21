@@ -2474,36 +2474,107 @@ dialog.modal::backdrop {
     justify-content: space-between;
     gap: 10px;
   }
-  .mfp-pill-btn {
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.07);
+  .mfp-secondary-row {
+    justify-content: space-around;
+    padding: 2px 16px;
+  }
+  .mfp-icon-mini {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: color 0.14s ease, transform 0.12s ease;
+  }
+  .mfp-icon-mini:hover,
+  .mfp-icon-mini:active {
     color: var(--text-main);
+    transform: scale(1.06);
+  }
+  .mfp-top-right-icons {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .mfp-heart-btn {
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .mfp-heart-btn.saved {
+    color: var(--accent-2);
+  }
+  .mfp-sleep-badge {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--accent);
+    padding: 2px 8px;
     border-radius: 999px;
-    padding: 6px 13px;
-    font-size: 0.74rem;
+    background: rgba(0, 229, 255, 0.12);
+  }
+  .mfp-pill-btn {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-muted);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 0.72rem;
     font-weight: 600;
     cursor: pointer;
   }
   .mfp-pill-btn.active {
-    border-color: var(--accent);
-    background: rgba(0, 229, 255, 0.16);
+    border-color: rgba(0, 229, 255, 0.4);
+    background: rgba(0, 229, 255, 0.12);
     color: var(--accent);
   }
   .mfp-more-card {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    margin-top: auto;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 16px;
-    padding: 13px;
+    padding: 10px 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .mfp-upnext-toggle {
+    border: none;
+    background: transparent;
+    width: 100%;
+    padding: 2px 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text-main);
+    font-size: 0.84rem;
+    font-weight: 700;
+  }
+  .mfp-upnext-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mfp-upnext-chev {
+    color: var(--text-muted);
+    transition: transform 0.2s ease;
+  }
+  .mfp-more-card:not(.expanded) .mfp-more-strip {
+    display: none;
+  }
+  .mfp-more-card.expanded .mfp-upnext-chev {
+    transform: rotate(180deg);
   }
   .mfp-more-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     font-weight: 700;
     color: var(--text-main);
   }
@@ -3326,4 +3397,55 @@ body.wv-nav-inset .toast-stack {
   .vol-hud-track {
     height: 136px;
   }
+}
+
+/* Typeahead Live Search Suggestion Chips */
+.suggest-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.suggest-chip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 190px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.suggest-chip:hover {
+  border-color: var(--accent);
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--accent);
+}
+
+/* Sleep Timer Modal & Active State */
+.sleep-status-line {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-align: center;
+  padding: 4px 0 6px;
+}
+.sleep-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.sleep-preset-btn.active {
+  border-color: var(--accent);
+  background: rgba(0, 229, 255, 0.16);
+  color: var(--accent);
+}
+.mfp-ctrl-btn.active-sleep {
+  color: var(--accent);
 }
