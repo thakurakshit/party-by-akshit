@@ -18,18 +18,34 @@ export class ClubVisualizer {
     this.freqData = new Uint8Array(128);
     this.timeData = new Uint8Array(128);
     this.running = false;
+    this.accent = '#00e5ff';
+    this.accent2 = '#ff3b8b';
+    this.cachedGrad = null;
+    this.lastDrawMs = 0;
+    this.clearedIdle = false;
+  }
+
+  refreshThemeColors() {
+    this.accent = getCssVar('--accent', '#00e5ff');
+    this.accent2 = getCssVar('--accent-2', '#ff3b8b');
+    this.cachedGrad = null;
   }
 
   setStyle(style) {
     this.style = style || 'bars';
+    this.refreshThemeColors();
   }
 
   start() {
     if (this.running) return;
     this.running = true;
-    const loop = () => {
+    this.refreshThemeColors();
+    const loop = (now) => {
       if (!this.running) return;
-      this.draw();
+      if (now - this.lastDrawMs >= 36) {
+        this.lastDrawMs = now;
+        this.draw();
+      }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
@@ -37,38 +53,46 @@ export class ClubVisualizer {
 
   draw() {
     const { canvas, ctx } = this;
+    // Skip expensive canvas painting whenever tab is hidden or desktop panel is collapsed on mobile
+    if (document.hidden || !canvas || canvas.offsetParent === null) return;
+
     const w = canvas.width;
     const h = canvas.height;
+    const hasData = this.engine.getAnalyserData(this.freqData, this.timeData);
+    if (!hasData || this.style === 'minimal') {
+      if (!this.clearedIdle) {
+        ctx.clearRect(0, 0, w, h);
+        this.clearedIdle = true;
+      }
+      return;
+    }
+    this.clearedIdle = false;
     ctx.clearRect(0, 0, w, h);
 
-    const accent = getCssVar('--accent', '#00f0ff');
-    const accent2 = getCssVar('--accent-2', '#ff2a85');
-    const hasData = this.engine.getAnalyserData(this.freqData, this.timeData);
-
-    // Compute bass energy for CSS beat-reactive glow
-    let bassSum = 0;
-    if (hasData) {
-      for (let i = 0; i < 8; i++) bassSum += this.freqData[i];
-    }
-    const bassNorm = Math.min(1, bassSum / (8 * 255));
-    document.body.style.setProperty('--beat-energy', bassNorm.toFixed(3));
-
-    if (this.style === 'minimal') return;
+    const accent = this.accent;
+    const accent2 = this.accent2;
 
     if (this.style === 'bars') {
-      const bars = 64;
+      if (!this.cachedGrad) {
+        const g = ctx.createLinearGradient(0, h, 0, 0);
+        g.addColorStop(0, accent + '66');
+        g.addColorStop(1, accent2 + 'cc');
+        this.cachedGrad = g;
+      }
+      ctx.fillStyle = this.cachedGrad;
+      const bars = 48;
       const barW = w / bars;
       for (let i = 0; i < bars; i++) {
-        const val = hasData ? this.freqData[i] / 255 : 0.04 + Math.sin(Date.now() * 0.002 + i * 0.25) * 0.02;
-        const bh = Math.max(4, val * h * 0.92);
-        const grad = ctx.createLinearGradient(0, h, 0, h - bh);
-        grad.addColorStop(0, accent + '66');
-        grad.addColorStop(1, accent2 + 'cc');
-        ctx.fillStyle = grad;
+        const val = this.freqData[i] / 255;
+        const bh = Math.max(4, val * h * 0.9);
         ctx.fillRect(i * barW + 2, h - bh, Math.max(2, barW - 4), bh);
       }
       return;
     }
+
+    let bassSum = 0;
+    for (let i = 0; i < 8; i++) bassSum += this.freqData[i];
+    const bassNorm = Math.min(1, bassSum / (8 * 255));
 
     if (this.style === 'pulse') {
       const cx = w / 2;
@@ -95,7 +119,7 @@ export class ClubVisualizer {
       ctx.beginPath();
       const slice = w / this.timeData.length;
       for (let i = 0; i < this.timeData.length; i++) {
-        const v = hasData ? this.timeData[i] / 128.0 : 1.0;
+        const v = this.timeData[i] / 128.0;
         const y = (v * h) / 2;
         if (i === 0) ctx.moveTo(0, y);
         else ctx.lineTo(i * slice, y);

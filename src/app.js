@@ -277,11 +277,17 @@ function renderSongResultRows(listEl, items, onPlayed = null) {
   for (const item of items) {
     const row = document.createElement('div');
     row.className = 'sr-row';
+    const srcTag = item.streamSource === 'jiosaavn'
+      ? 'JioSaavn HD'
+      : item.streamSource === 'ytmusic'
+        ? 'YT Music'
+        : (item.streamSource === 'youtube' ? 'YouTube' : '');
+    const srcHtml = srcTag ? `<span class="sr-source-badge">${escapeHtml(srcTag)}</span>` : '';
     row.innerHTML = `
       <img class="sr-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />
       <div class="sr-info">
         <div class="sr-title">${escapeHtml(item.title)}</div>
-        <div class="sr-meta">${escapeHtml(item.artist)} • ${escapeHtml(item.durationText)}</div>
+        <div class="sr-meta">${escapeHtml(item.artist)} • ${escapeHtml(item.durationText)}${srcHtml}</div>
       </div>
       <div class="sr-actions">
         <button type="button" class="btn btn-primary btn-sm sr-play-btn" title="Play now">▶</button>
@@ -357,7 +363,14 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
   }
 
   const source = state.settings.streamSource || 'jiosaavn';
-  label.textContent = `Searching ${source === 'jiosaavn' ? 'JioSaavn HD' : 'YouTube'} "${q}"...`;
+  const sourceName = source === 'jiosaavn'
+    ? 'JioSaavn HD'
+    : source === 'ytmusic'
+      ? 'YouTube Music'
+      : source === 'all'
+        ? 'All Sources'
+        : 'YouTube';
+  label.textContent = `Searching ${sourceName} "${q}"...`;
   list.innerHTML = '<div class="empty-state" style="padding:12px">Searching songs...</div>';
 
   try {
@@ -488,6 +501,12 @@ function getPreviewUpNextList() {
 // Playback Actions
 // =========================================================
 
+function updatePlayingRowHighlight(activeId) {
+  document.querySelectorAll('#trackListContainer .track-row').forEach((r) => {
+    r.classList.toggle('playing', Boolean(activeId && r.dataset.trackId === activeId));
+  });
+}
+
 async function startOrPlayTrack(track, { forceFull = false } = {}) {
   if (!track) {
     showToast('Add a song first!');
@@ -496,8 +515,8 @@ async function startOrPlayTrack(track, { forceFull = false } = {}) {
   const prevId = state.lastSnapshot?.activeTrack?.id;
   if (prevId && prevId !== track.id) state.historyIds.push(prevId);
   const nextUp = pickNextTrack(track.id, false);
+  updatePlayingRowHighlight(track.id);
   await engine.playTrackImmediately(track, { forceFull, cueNextTrack: nextUp });
-  renderTrackList();
 }
 
 async function handlePlayPause() {
@@ -514,8 +533,8 @@ async function handlePreviousTrack() {
   const prevId = state.historyIds.pop();
   const prev = state.tracks.find((t) => t.id === prevId);
   if (prev) {
+    updatePlayingRowHighlight(prev.id);
     await engine.playTrackImmediately(prev, { cueNextTrack: pickNextTrack(prev.id, false) });
-    renderTrackList();
   } else {
     engine.seekActiveDeck(0);
   }
@@ -1214,6 +1233,7 @@ function renderTrackList() {
 function buildTrackRow(track, { activeId, badgeText = null, isQueueView = false }) {
   const row = document.createElement('div');
   row.className = `track-row ${track.id === activeId ? 'playing' : ''}`;
+  row.dataset.trackId = track.id;
   row.onclick = () => startOrPlayTrack(track);
 
   const playBtn = document.createElement('button');
@@ -1808,7 +1828,8 @@ function bindEvents() {
     await saveAndSyncSettings();
   };
   const setStreamSource = async (src) => {
-    const clean = src === 'youtube' ? 'youtube' : 'jiosaavn';
+    const allowed = new Set(['jiosaavn', 'ytmusic', 'youtube', 'all']);
+    const clean = allowed.has(src) ? src : 'jiosaavn';
     state.settings.streamSource = clean;
     applyThemeAndSettings();
     await saveAndSyncSettings();
@@ -2725,9 +2746,12 @@ async function enterAppForUser(user, meta = {}) {
   renderAll();
   renderAccountProfileUI();
   clubViz.start();
+  setTimeout(() => engine.warmUpYouTube(), 500);
 
   if (state.syncTimerId) clearInterval(state.syncTimerId);
-  state.syncTimerId = setInterval(pullSharedStateIfChanged, 4000);
+  state.syncTimerId = setInterval(() => {
+    if (!document.hidden) pullSharedStateIfChanged();
+  }, 12000);
 }
 
 async function handleSignOut(expired = false) {
@@ -2814,6 +2838,7 @@ function bindAuthEvents() {
 }
 
 async function init() {
+  setTimeout(() => $('appSplashIntro')?.remove(), 1250);
   bindAuthEvents();
   bindEvents();
 
