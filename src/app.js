@@ -225,6 +225,44 @@ function buildYouTubeTrackObj({ videoId, title, artist, duration = 200, energy =
   };
 }
 
+function buildDirectAudioTrackObj({ saavnId = '', url, title, artist, duration = 200, energy = 'peak', thumbnail = '' }) {
+  const dur = Math.max(45, duration || 200);
+  const hookStart = Math.min(Math.max(15, Math.round(dur * 0.18)), Math.max(15, dur - 45));
+  const hookEnd = Math.min(dur, hookStart + 38);
+  const seed = (title || 'song').charCodeAt(0) || 65;
+  const peaks = Array.from({ length: 220 }, (_, i) => {
+    const r = i / 220;
+    const boost = r >= hookStart / dur && r <= hookEnd / dur ? 1.18 : 0.88;
+    const val = 0.3 + 0.55 * Math.abs(Math.sin(i * 0.33 + seed) * Math.cos(i * 0.17));
+    return Number(Math.min(1, val * boost).toFixed(3));
+  });
+
+  const crateIds = state.settings.activeCrateId !== 'all'
+    ? [state.settings.activeCrateId]
+    : ['crate_haryanvi'];
+
+  return {
+    id: uid('saavn'),
+    title,
+    artist: artist || 'JioSaavn',
+    duration: dur,
+    bpm: energy === 'banger' ? 128 : energy === 'warmup' ? 112 : 122,
+    energy,
+    hookStart,
+    hookEnd,
+    customHook: false,
+    playFullDefault: false,
+    peaks,
+    crateIds,
+    sourceType: 'audio',
+    streamSource: 'jiosaavn',
+    saavnId,
+    url,
+    thumbnail,
+    addedAt: Date.now(),
+  };
+}
+
 // =========================================================
 // Live Online Song Search
 // =========================================================
@@ -252,17 +290,29 @@ function renderSongResultRows(listEl, items, onPlayed = null) {
     `;
 
     const getOrCreateTransientTrack = () => {
-      const existing = state.tracks.find((t) => t.videoId === item.videoId);
+      const existing = item.url
+        ? state.tracks.find((t) => (item.saavnId && t.saavnId === item.saavnId) || t.url === item.url)
+        : state.tracks.find((t) => t.videoId === item.videoId);
       if (existing) return existing;
       const guessEnergy = /dj|remix|banger|bass|badnam|bandana|khatole/i.test(item.title) ? 'banger' : 'peak';
-      const track = buildYouTubeTrackObj({
-        videoId: item.videoId,
-        title: item.title,
-        artist: item.artist,
-        duration: item.duration,
-        energy: guessEnergy,
-        thumbnail: item.thumbnail,
-      });
+      const track = item.url
+        ? buildDirectAudioTrackObj({
+            saavnId: item.saavnId || '',
+            url: item.url,
+            title: item.title,
+            artist: item.artist,
+            duration: item.duration,
+            energy: guessEnergy,
+            thumbnail: item.thumbnail,
+          })
+        : buildYouTubeTrackObj({
+            videoId: item.videoId,
+            title: item.title,
+            artist: item.artist,
+            duration: item.duration,
+            energy: guessEnergy,
+            thumbnail: item.thumbnail,
+          });
       track.crateIds = [];
       return track;
     };
@@ -306,11 +356,12 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
     $('searchResultsDrawer').hidden = false;
   }
 
-  label.textContent = `Searching "${q}"...`;
+  const source = state.settings.streamSource || 'jiosaavn';
+  label.textContent = `Searching ${source === 'jiosaavn' ? 'JioSaavn HD' : 'YouTube'} "${q}"...`;
   list.innerHTML = '<div class="empty-state" style="padding:12px">Searching songs...</div>';
 
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`, { headers: authHeaders(), signal });
     const data = await res.json();
     const items = data.items || [];
     label.textContent = items.length ? `Results for "${q}"` : `No songs found for "${q}"`;
@@ -798,6 +849,10 @@ function applyThemeAndSettings() {
   $('partyTitleDisplay').textContent = LOCKED_PARTY_NAME;
   $('custVisualizerStyle').value = s.visualizerStyle || 'bars';
   $('energyFilterSelect').value = s.energyFilter || 'all';
+  if ($('streamSourceSelect')) $('streamSourceSelect').value = s.streamSource || 'jiosaavn';
+  document.querySelectorAll('.src-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.source === (s.streamSource || 'jiosaavn'));
+  });
   $('quickTransitionSelect').value = s.transitionStyle;
   $('quickCrossfadeRange').value = s.crossfadeSec;
   $('quickCrossfadeVal').textContent = `${s.crossfadeSec}s`;
@@ -1392,6 +1447,44 @@ function renderDeckSnapshot(snap) {
     }
     renderMfpMoreList(activeTrack);
   }
+  syncMediaSession(activeTrack, isPlaying, activeDeck.time, dur);
+}
+
+let lastMediaTrackKey = '';
+let lastMediaPosUpdate = 0;
+
+function syncMediaSession(track, isPlaying, posSec, durSec) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    const key = track ? `${track.id}:${track.title}:${track.thumbnail || ''}` : 'none';
+    if (track && key !== lastMediaTrackKey && typeof window.MediaMetadata === 'function') {
+      lastMediaTrackKey = key;
+      const art = track.thumbnail
+        ? [{ src: track.thumbnail, sizes: '512x512', type: 'image/jpeg' }]
+        : [];
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: track.title || 'PARTY BY AKSHIT',
+        artist: track.artist || 'PARTY BY AKSHIT',
+        album: 'PARTY BY AKSHIT',
+        artwork: art,
+      });
+    }
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    const now = performance.now();
+    if (
+      track &&
+      durSec > 1 &&
+      typeof navigator.mediaSession.setPositionState === 'function' &&
+      now - lastMediaPosUpdate > 900
+    ) {
+      lastMediaPosUpdate = now;
+      navigator.mediaSession.setPositionState({
+        duration: durSec,
+        playbackRate: 1,
+        position: Math.max(0, Math.min(durSec, posSec || 0)),
+      });
+    }
+  } catch (_) {}
 }
 
 function renderAll() {
@@ -1512,22 +1605,113 @@ function bindEvents() {
   };
   updateVolumeVisuals(state.settings.masterVolume ?? 0.9);
 
-  $('masterVolumeSlider').oninput = async (e) => {
-    const vol = Number(e.target.value) / 100;
+  let volHudTimer = null;
+  let volSaveTimer = null;
+
+  const setVolumeLive = (rawVol, { showHud = false, edgeBounce = '', persist = false } = {}) => {
+    const vol = Math.max(0, Math.min(1, rawVol));
     engine.setMasterVolume(vol);
     state.settings.masterVolume = vol;
+    $('masterVolumeSlider').value = Math.round(vol * 100);
     updateVolumeVisuals(vol);
-    await saveAndSyncSettings();
+
+    const artScale = (0.98 + vol * 0.04).toFixed(3);
+    document.documentElement.style.setProperty('--art-vol-scale', showHud ? artScale : '1');
+
+    if (showHud) {
+      const hud = $('volumeGestureHud');
+      const pct = Math.round(vol * 100);
+      if (hud) {
+        $('volHudPct').textContent = `${pct}%`;
+        $('volHudFill').style.height = `${pct}%`;
+        hud.classList.remove('vol-0', 'vol-1', 'vol-2', 'vol-3', 'stretch-top', 'stretch-bottom');
+        hud.classList.add(pct === 0 ? 'vol-0' : pct < 35 ? 'vol-1' : pct < 72 ? 'vol-2' : 'vol-3');
+        if (edgeBounce === 'top') hud.classList.add('stretch-top');
+        if (edgeBounce === 'bottom') hud.classList.add('stretch-bottom');
+        hud.classList.add('visible');
+        clearTimeout(volHudTimer);
+        volHudTimer = setTimeout(() => {
+          hud.classList.remove('visible', 'stretch-top', 'stretch-bottom');
+          document.documentElement.style.setProperty('--art-vol-scale', '1');
+        }, 1100);
+      }
+    }
+
+    if (persist) {
+      clearTimeout(volSaveTimer);
+      volSaveTimer = setTimeout(() => { saveAndSyncSettings(); }, 260);
+    }
+  };
+
+  // BitChord-style finger slide UP/DOWN volume gesture (mobile artwork stage + desktop art)
+  const attachVerticalVolumeGesture = (el) => {
+    if (!el) return;
+    let activePtr = null;
+    let startY = 0;
+    let startVol = 0.9;
+    let moved = false;
+
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button && e.button !== 0) return;
+      activePtr = e.pointerId;
+      startY = e.clientY;
+      startVol = state.settings.masterVolume ?? 0.9;
+      moved = false;
+      el.setPointerCapture?.(e.pointerId);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (activePtr !== e.pointerId) return;
+      const dy = startY - e.clientY; // Positive = finger sliding UP -> volume UP
+      if (!moved && Math.abs(dy) < 6) return;
+      moved = true;
+      const rawNext = startVol + dy / 220;
+      const edge = rawNext >= 1 ? 'top' : rawNext <= 0 ? 'bottom' : '';
+      setVolumeLive(rawNext, { showHud: true, edgeBounce: edge, persist: false });
+      $('mfpVolHint')?.setAttribute('hidden', '');
+    });
+
+    const endSlide = (e) => {
+      if (activePtr !== e.pointerId) return;
+      activePtr = null;
+      if (moved) {
+        setVolumeLive(state.settings.masterVolume ?? 0.9, { showHud: true, persist: true });
+      }
+    };
+    el.addEventListener('pointerup', endSlide);
+    el.addEventListener('pointercancel', endSlide);
+
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const step = -Math.sign(e.deltaY) * 0.05;
+      const next = (state.settings.masterVolume ?? 0.9) + step;
+      const edge = next >= 1 ? 'top' : next <= 0 ? 'bottom' : '';
+      setVolumeLive(next, { showHud: true, edgeBounce: edge, persist: true });
+    }, { passive: false });
+  };
+  attachVerticalVolumeGesture($('mfpArtworkStage'));
+  attachVerticalVolumeGesture($('npArtBox'));
+
+  $('masterVolumeSlider').oninput = async (e) => {
+    setVolumeLive(Number(e.target.value) / 100, { showHud: false, persist: true });
   };
   $('muteToggleBtn').onclick = async () => {
     const isMuted = (state.settings.masterVolume ?? 0.9) <= 0;
-    const nextVol = isMuted ? 1 : 0;
-    engine.setMasterVolume(nextVol);
-    state.settings.masterVolume = nextVol;
-    $('masterVolumeSlider').value = nextVol * 100;
-    updateVolumeVisuals(nextVol);
-    await saveAndSyncSettings();
+    setVolumeLive(isMuted ? 1 : 0, { showHud: true, persist: true });
   };
+
+  if ('mediaSession' in navigator) {
+    const handlers = {
+      play: () => { if (!state.lastSnapshot?.deckA?.isPlaying && !state.lastSnapshot?.deckB?.isPlaying) handlePlayPause(); },
+      pause: () => { if (state.lastSnapshot?.deckA?.isPlaying || state.lastSnapshot?.deckB?.isPlaying) handlePlayPause(); },
+      previoustrack: () => handlePreviousTrack(),
+      nexttrack: () => handleHardSkip(),
+      seekto: (details) => { if (Number.isFinite(details?.seekTime)) engine.seekActiveDeck(details.seekTime); },
+    };
+    for (const [act, fn] of Object.entries(handlers)) {
+      try { navigator.mediaSession.setActionHandler(act, fn); } catch (_) {}
+    }
+  }
 
   // Profile Hover / Tap Dropdown Menu (Profile, Settings, Sign Out)
   const menuWrap = $('profileMenuWrap');
@@ -1623,6 +1807,26 @@ function bindEvents() {
     renderTrackList();
     await saveAndSyncSettings();
   };
+  const setStreamSource = async (src) => {
+    const clean = src === 'youtube' ? 'youtube' : 'jiosaavn';
+    state.settings.streamSource = clean;
+    applyThemeAndSettings();
+    await saveAndSyncSettings();
+    const deskQ = $('onlineSearchInput')?.value.trim();
+    const mobQ = $('mobSearchInput')?.value.trim();
+    if (!$('searchResultsDrawer').hidden && deskQ) {
+      runOnlineSongSearch(deskQ);
+    } else if (state.centerView === 'search' && mobQ && !$('mobSearchResultsWrap').hidden) {
+      runOnlineSongSearch(mobQ, { inlineMode: true });
+    }
+  };
+  if ($('streamSourceSelect')) {
+    $('streamSourceSelect').onchange = (e) => setStreamSource(e.target.value);
+  }
+  document.querySelectorAll('.src-pill').forEach((btn) => {
+    btn.onclick = () => setStreamSource(btn.dataset.source);
+  });
+
   $('custVisualizerStyle').onchange = async (e) => {
     state.settings.visualizerStyle = e.target.value;
     applyThemeAndSettings();
@@ -2104,7 +2308,10 @@ async function handleTransferStart() {
 }
 
 // Add Music & Playlist Transfer Modals
-  $('openAddMusicBtn').onclick = () => $('addMusicModal').showModal();
+  $('openAddMusicBtn').onclick = () => {
+    $('profileMenuWrap')?.classList.remove('open');
+    $('addMusicModal').showModal();
+  };
   $('openTransferBtn').onclick = openTransferModal;
   $('addModalTransferBtn').onclick = () => { $('addMusicModal').close(); openTransferModal(); };
   $('transferTabLink').onclick = () => switchTransferTab('link');

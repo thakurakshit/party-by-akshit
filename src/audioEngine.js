@@ -5,6 +5,10 @@
  */
 
 let ytApiPromise = null;
+const IS_IOS = typeof navigator !== 'undefined' && (
+  /iPad|iPhone|iPod/.test(navigator.userAgent || '')
+  || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)
+);
 
 function loadYouTubeIframeAPI() {
   if (window.YT && window.YT.Player) return Promise.resolve(window.YT);
@@ -275,11 +279,18 @@ export class AutoDJEngine {
   }
 
   setMasterVolume(vol) {
-    this.settings.masterVolume = vol;
+    const safeVol = Math.max(0, Math.min(1, Number(vol) || 0));
+    this.settings.masterVolume = safeVol;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.03);
+      this.masterGain.gain.setTargetAtTime(safeVol, this.ctx.currentTime, 0.03);
     }
     this._syncActiveYtVolume();
+    if (!this.isTransitioning) {
+      const active = this.decks[this.activeDeckId];
+      if (active?.htmlAudio) {
+        try { active.htmlAudio.volume = safeVol; } catch (_) {}
+      }
+    }
   }
 
   _syncActiveYtVolume() {
@@ -319,7 +330,10 @@ export class AutoDJEngine {
       deck.source = null;
     }
     if (deck.htmlAudio) {
-      try { deck.htmlAudio.pause(); } catch (_) {}
+      try {
+        deck.htmlAudio.onended = null;
+        deck.htmlAudio.pause();
+      } catch (_) {}
     }
     const yt = this.ytPlayers[deck.id];
     if (yt && this.ytReady[deck.id] && deck.track?.sourceType === 'youtube') {
@@ -350,6 +364,7 @@ export class AutoDJEngine {
     }
 
     if (track.blob) {
+      this.ensureContext();
       const ab = await track.blob.arrayBuffer();
       deck.buffer = await this.ctx.decodeAudioData(ab.slice(0));
       deck.duration = deck.buffer.duration;
@@ -357,31 +372,27 @@ export class AutoDJEngine {
     }
 
     if (track.url) {
-      try {
-        const res = await fetch(track.url, { mode: 'cors' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const ab = await res.arrayBuffer();
-        deck.buffer = await this.ctx.decodeAudioData(ab);
-        deck.duration = deck.buffer.duration;
-      } catch (_) {
-        const audio = new Audio();
-        audio.crossOrigin = 'anonymous';
-        audio.src = track.url;
-        audio.preload = 'auto';
-        await new Promise((resolve, reject) => {
-          const ok = () => { cleanup(); resolve(); };
-          const err = () => { cleanup(); reject(new Error('Could not load remote audio URL')); };
-          const cleanup = () => {
-            audio.removeEventListener('loadedmetadata', ok);
-            audio.removeEventListener('error', err);
-          };
-          audio.addEventListener('loadedmetadata', ok);
-          audio.addEventListener('error', err);
-          setTimeout(() => { cleanup(); resolve(); }, 3000);
-        });
-        deck.htmlAudio = audio;
-        deck.duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (track.duration || 180);
-      }
+      // Stream remote URLs (e.g. JioSaavn AAC/MP4) natively via HTMLAudioElement so
+      // playback starts immediately and iOS Apple CarPlay keeps a clean AVAudioSession.
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.playsInline = true;
+      audio.setAttribute?.('playsinline', '');
+      audio.src = track.url;
+      await new Promise((resolve) => {
+        const done = () => {
+          audio.removeEventListener('loadedmetadata', done);
+          audio.removeEventListener('canplay', done);
+          audio.removeEventListener('error', done);
+          resolve();
+        };
+        audio.addEventListener('loadedmetadata', done);
+        audio.addEventListener('canplay', done);
+        audio.addEventListener('error', done);
+        setTimeout(done, 2500);
+      });
+      deck.htmlAudio = audio;
+      deck.duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (track.duration || 180);
     }
   }
 
@@ -500,17 +511,37 @@ export class AutoDJEngine {
       deck.isPlaying = true;
       src.start(0, safeOffset);
     } else if (deck.htmlAudio) {
-      deck.htmlAudio.currentTime = safeOffset;
-      deck.htmlAudio.volume = deck.id === this.activeDeckId ? this.settings.masterVolume : 0;
+      try { deck.htmlAudio.currentTime = safeOffset; } catch (_) {}
+      deck.htmlAudio.volume = (deck.id === this.activeDeckId || this.isTransitioning)
+        ? (initialYtVol !== null ? initialYtVol / 100 : (this.settings.masterVolume ?? 0.9))
+        : 0;
+      deck.htmlAudio.onended = () => {
+        if (deck.isPlaying) {
+          deck.isPlaying = false;
+          deck.pausedAt = deck.duration;
+          if (deck.id === this.activeDeckId && !this.isTransitioning) {
+            const isManualStop = this.settings.playMode === 'full' && !this.settings.fullAutoContinue;
+            if (!isManualStop) this.triggerMixNext(0.8);
+            else this._emitState();
+          }
+        }
+      };
       deck.htmlAudio.play().catch((err) => this.onError?.(err.message));
-      deck.startCtxTime = this.ctx.currentTime;
+      deck.startCtxTime = this.ctx ? this.ctx.currentTime : 0;
       deck.startOffset = safeOffset;
+      deck.pausedAt = safeOffset;
       deck.isPlaying = true;
     }
   }
 
   async playTrackImmediately(track, { forceFull = false, cueNextTrack = null } = {}) {
-    this.ensureContext();
+    const needsWebAudio = Boolean(track?.blob);
+    if (needsWebAudio) {
+      this.ensureContext();
+    } else if (IS_IOS && this.ctx && this.ctx.state === 'running') {
+      // Release iOS/CarPlay audio route when playing YouTube or native HTMLAudio streams
+      this.ctx.suspend().catch(() => {});
+    }
     this._cancelPendingTransition();
 
     const activeDeck = this.decks[this.activeDeckId];
@@ -524,14 +555,17 @@ export class AutoDJEngine {
     await this._prepareDeckTrack(activeDeck, track);
     if (forceFull) activeDeck.playFullOverride = true;
 
-    activeDeck.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
-    otherDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    if (this.ctx && activeDeck.channelGain && otherDeck.channelGain) {
+      activeDeck.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
+      otherDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
     this.crossfader = this.activeDeckId === 'A' ? 0 : 100;
 
     const offset = this._computeStartOffset(track, forceFull);
     this._startDeckPlayback(activeDeck, offset, Math.round(this.settings.masterVolume * 100));
 
-    if (cueNextTrack) {
+    // Avoid background preloading a second media element on iOS/CarPlay so focus stays steady
+    if (cueNextTrack && !IS_IOS) {
       this.cueNextTrack(cueNextTrack).catch(() => {});
     }
 
@@ -540,8 +574,8 @@ export class AutoDJEngine {
   }
 
   async cueNextTrack(track) {
-    if (!track) return;
-    this.ensureContext();
+    if (!track || IS_IOS) return;
+    if (track.blob) this.ensureContext();
     const standbyId = this.activeDeckId === 'A' ? 'B' : 'A';
     const standbyDeck = this.decks[standbyId];
     if (this.isTransitioning) return;
@@ -555,9 +589,9 @@ export class AutoDJEngine {
   }
 
   togglePlayPause() {
-    this.ensureContext();
     const active = this.decks[this.activeDeckId];
     if (!active || !active.track) return false;
+    if (active.buffer || active.track.blob) this.ensureContext();
 
     if (active.isPlaying) {
       const pos = this.getDeckTime(active);
@@ -571,7 +605,9 @@ export class AutoDJEngine {
         ? this._computeStartOffset(active.track)
         : active.pausedAt;
       this._resetDeckFilters(active);
-      active.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
+      if (this.ctx && active.channelGain) {
+        active.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
+      }
       this._startDeckPlayback(active, pos, Math.round(this.settings.masterVolume * 100));
       this._startMonitor();
       this._emitState();
@@ -654,7 +690,6 @@ export class AutoDJEngine {
 
   async triggerMixNext(overrideDurationSec = null) {
     if (this.isTransitioning) return;
-    this.ensureContext();
 
     const outDeck = this.decks[this.activeDeckId];
     const inId = this.activeDeckId === 'A' ? 'B' : 'A';
@@ -669,16 +704,22 @@ export class AutoDJEngine {
       await this._prepareDeckTrack(inDeck, nextTrack);
     }
 
+    if (outDeck?.buffer || inDeck?.buffer) {
+      this.ensureContext();
+    }
+
     const style = this.settings.transitionStyle;
-    const fadeDur = style === 'hard-cut'
-      ? 0.15
-      : Math.max(0.6, overrideDurationSec ?? this.settings.crossfadeSec);
+    const fadeDur = (IS_IOS && inDeck.track?.sourceType === 'youtube')
+      ? 0.2
+      : (style === 'hard-cut' ? 0.15 : Math.max(0.6, overrideDurationSec ?? this.settings.crossfadeSec));
 
     this.isTransitioning = true;
     outDeck.transitionTriggered = true;
 
     this._resetDeckFilters(inDeck);
-    inDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    if (this.ctx && inDeck.channelGain) {
+      inDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
 
     const startOffset = this._computeStartOffset(inDeck.track);
     this._startDeckPlayback(inDeck, startOffset, 0);
@@ -704,16 +745,7 @@ export class AutoDJEngine {
   }
 
   _applyTransitionAutomation(outDeck, inDeck, style, dur) {
-    const now = this.ctx.currentTime;
-    const outG = outDeck.channelGain.gain;
-    const inG = inDeck.channelGain.gain;
-
-    outG.cancelScheduledValues(now);
-    inG.cancelScheduledValues(now);
-    outG.setValueAtTime(outG.value, now);
-    inG.setValueAtTime(0, now);
-
-    // Volume ramp for YouTube or fallback HTMLAudio decks
+    // Volume ramp for YouTube or streaming HTMLAudio decks
     if (
       outDeck.track?.sourceType === 'youtube' ||
       inDeck.track?.sourceType === 'youtube' ||
@@ -744,6 +776,16 @@ export class AutoDJEngine {
         }
       }, 45);
     }
+
+    if (!this.ctx || !outDeck.channelGain || !inDeck.channelGain) return;
+    const now = this.ctx.currentTime;
+    const outG = outDeck.channelGain.gain;
+    const inG = inDeck.channelGain.gain;
+
+    outG.cancelScheduledValues(now);
+    inG.cancelScheduledValues(now);
+    outG.setValueAtTime(outG.value, now);
+    inG.setValueAtTime(0, now);
 
     if (style === 'hard-cut') {
       outG.linearRampToValueAtTime(0, now + dur);
@@ -814,19 +856,24 @@ export class AutoDJEngine {
     }
     this._stopDeckSource(outDeck);
     this._resetDeckFilters(outDeck);
-    outDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
-    this._resetDeckFilters(inDeck);
-    inDeck.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
+    if (this.ctx && outDeck.channelGain && inDeck.channelGain) {
+      outDeck.channelGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this._resetDeckFilters(inDeck);
+      inDeck.channelGain.gain.setValueAtTime(1, this.ctx.currentTime);
+    }
 
     if (inDeck.track?.sourceType === 'youtube' && this.ytReady[inDeck.id]) {
       this.ytPlayers[inDeck.id]?.setVolume(Math.round((this.settings.masterVolume ?? 0.9) * 100));
+    }
+    if (inDeck.htmlAudio) {
+      try { inDeck.htmlAudio.volume = this.settings.masterVolume ?? 0.9; } catch (_) {}
     }
 
     this.activeDeckId = inDeck.id;
     this.crossfader = inDeck.id === 'A' ? 0 : 100;
 
     const upcoming = this.onNeedNextTrack?.(inDeck.track?.id, true);
-    if (upcoming) {
+    if (upcoming && !IS_IOS) {
       this.cueNextTrack(upcoming).catch(() => {});
     }
     this._emitState();
@@ -860,18 +907,19 @@ export class AutoDJEngine {
   }
 
   getAnalyserData(freqArray, timeArray) {
-    if (!this.analyser) return false;
-    if (freqArray) this.analyser.getByteFrequencyData(freqArray);
-    if (timeArray) this.analyser.getByteTimeDomainData(timeArray);
-    let maxVal = 0;
-    for (let i = 0; i < (freqArray?.length || 0); i++) {
-      if (freqArray[i] > maxVal) maxVal = freqArray[i];
+    if (this.analyser) {
+      if (freqArray) this.analyser.getByteFrequencyData(freqArray);
+      if (timeArray) this.analyser.getByteTimeDomainData(timeArray);
+      let maxVal = 0;
+      for (let i = 0; i < (freqArray?.length || 0); i++) {
+        if (freqArray[i] > maxVal) maxVal = freqArray[i];
+      }
+      if (maxVal > 2) return true;
     }
-    if (maxVal > 2) return true;
 
-    // Synthesize BPM-locked beat animation when playing a YouTube deck
+    // Synthesize BPM-locked beat animation when playing YouTube or streaming HTMLAudio decks
     const active = this.decks[this.activeDeckId];
-    if (active?.isPlaying && active?.track?.sourceType === 'youtube') {
+    if (active?.isPlaying && (active?.track?.sourceType === 'youtube' || active?.htmlAudio)) {
       const bpm = active.track.bpm || 122;
       const t = performance.now() / 1000;
       const beatPhase = (t * (bpm / 60)) % 1;

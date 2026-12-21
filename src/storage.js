@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   shuffle: true,
   masterVolume: 0.9,
   activeCrateId: 'crate_haryanvi',
+  streamSource: 'jiosaavn',
 };
 
 let dbPromise = null;
