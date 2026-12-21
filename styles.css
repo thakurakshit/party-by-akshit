@@ -429,19 +429,17 @@ html, body {
   margin-top: 4px;
 }
 
-/* Background YouTube Dual-Deck Mount (240x135 DOM size keeps iOS/CarPlay playback alive, clipped 100% invisible) */
+/* Background YouTube Dual-Deck Mount */
 #ytDecksMount {
   position: fixed;
   top: 0;
-  left: 0;
-  width: 240px;
-  height: 135px;
+  right: 0;
+  width: 2px;
+  height: 2px;
   overflow: hidden;
-  opacity: 0.005;
-  clip-path: inset(50%);
-  -webkit-clip-path: inset(50%);
+  opacity: 0.001;
   pointer-events: none;
-  z-index: -10;
+  z-index: -1;
 }
 
 /* Topbar with Home + Center Search */
