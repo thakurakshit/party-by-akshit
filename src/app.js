@@ -2834,6 +2834,19 @@ function showAuthScreen(errorMsg = '') {
   }
 }
 
+function formatLastOnline(ts) {
+  if (!ts) return 'Never online';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 90) return 'Online now';
+  if (diffSec < 3600) return `Last online ${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `Last online ${Math.floor(diffSec / 3600)}h ago`;
+  try {
+    return `Last online ${new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+  } catch (_) {
+    return '';
+  }
+}
+
 async function loadOwnerAccounts(showToastOnRefresh = false) {
   if (state.currentUser?.role !== 'owner') return;
   try {
@@ -2867,9 +2880,11 @@ async function loadOwnerAccounts(showToastOnRefresh = false) {
         nameEl.textContent = `${acc.displayName || acc.username} (@${acc.username})`;
 
         const dateStr = acc.createdAt ? new Date(acc.createdAt).toLocaleDateString() : '';
+        const lastOnline = formatLastOnline(acc.lastSeenAt || acc.createdAt);
+        const isOnlineNow = lastOnline === 'Online now';
         const metaEl = document.createElement('div');
         metaEl.className = 'owner-acct-meta';
-        metaEl.textContent = `${acc.accountId || ''}${dateStr ? ` • Joined ${dateStr}` : ''}`;
+        metaEl.innerHTML = `${escapeHtml(acc.accountId || '')}${dateStr ? ` • Joined ${escapeHtml(dateStr)}` : ''}<br><span class="owner-last-seen${isOnlineNow ? ' is-live' : ''}">${escapeHtml(lastOnline)}</span>`;
         main.append(nameEl, metaEl);
 
         const badges = document.createElement('div');
@@ -2885,6 +2900,39 @@ async function loadOwnerAccounts(showToastOnRefresh = false) {
           rolePill.className = 'owner-acct-pill is-owner';
           rolePill.textContent = 'OWNER';
           badges.appendChild(rolePill);
+        } else if (acc.uid) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger owner-del-acct-btn';
+          delBtn.textContent = 'Delete';
+          delBtn.title = `Delete @${acc.username}`;
+          delBtn.onclick = async () => {
+            const ok = window.confirm(`Permanently delete @${acc.username}'s account, playlists, and login?`);
+            if (!ok) return;
+            delBtn.disabled = true;
+            delBtn.textContent = '...';
+            try {
+              const dRes = await fetch('/api/owner/account/delete', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ uid: acc.uid }),
+              });
+              const dData = await dRes.json().catch(() => ({}));
+              if (!dRes.ok) {
+                showToast(dData.error || 'Could not delete account');
+                delBtn.disabled = false;
+                delBtn.textContent = 'Delete';
+                return;
+              }
+              showToast(`Deleted @${acc.username}`);
+              loadOwnerAccounts(false);
+            } catch (_) {
+              showToast('Network error deleting account');
+              delBtn.disabled = false;
+              delBtn.textContent = 'Delete';
+            }
+          };
+          badges.appendChild(delBtn);
         }
 
         row.append(main, badges);
