@@ -1026,6 +1026,65 @@ def search_jiosaavn(query: str, limit: int = 8):
     return resolved
 
 
+def search_ytmusic_only(query: str, limit: int = 8):
+    cache_key = f"ytmusic:{query.strip().lower()}:{limit}"
+    now = time.time()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < _SEARCH_CACHE_TTL_SEC:
+            return list(cached[0])
+
+    items = []
+    try:
+        items = _search_ytmusic_songs(query, limit=min(12, limit + 4))
+    except Exception:
+        items = []
+    results = []
+    if items:
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            checks = list(ex.map(lambda c: is_video_embeddable(c["videoId"]), items))
+        for it, ok in zip(items, checks):
+            if ok:
+                row = dict(it)
+                row["streamSource"] = "ytmusic"
+                results.append(row)
+                if len(results) >= limit:
+                    break
+    if not results:
+        results = search_youtube(query, limit=limit, verify_embed=True)
+        for r in results:
+            r["streamSource"] = "ytmusic"
+    if results:
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE[cache_key] = (list(results), time.time())
+    return results[:limit]
+
+
+def search_by_source(query: str, source: str = "jiosaavn", limit: int = 8):
+    src = (source or "jiosaavn").strip().lower()
+    if src == "jiosaavn":
+        return search_jiosaavn(query, limit=limit)
+    if src == "ytmusic":
+        return search_ytmusic_only(query, limit=limit)
+    if src == "all":
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_saavn = ex.submit(lambda: search_jiosaavn(query, limit=4))
+            f_ytm = ex.submit(lambda: search_ytmusic_only(query, limit=4))
+            saavn_res = f_saavn.result() if f_saavn else []
+            ytm_res = f_ytm.result() if f_ytm else []
+        merged = []
+        for idx in range(max(len(saavn_res), len(ytm_res))):
+            if idx < len(saavn_res):
+                merged.append(saavn_res[idx])
+            if idx < len(ytm_res):
+                merged.append(ytm_res[idx])
+        return merged[:limit]
+    yt_res = search_youtube(query, limit=limit, verify_embed=True)
+    for r in yt_res:
+        r.setdefault("streamSource", "youtube")
+    return yt_res
+
+
 def find_embeddable_alternative(query: str, exclude_vid: str = ""):
     q_low = query.lower()
     queries = [
@@ -1459,12 +1518,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             query = (qs.get("q") or [""])[0].strip()
-            source = (qs.get("source") or ["youtube"])[0].strip().lower()
+            source = (qs.get("source") or ["jiosaavn"])[0].strip().lower()
             if not query:
                 self._send_json(400, {"error": "Missing query parameter q"})
                 return
             try:
-                items = search_jiosaavn(query, limit=8) if source == "jiosaavn" else search_youtube(query, limit=8, verify_embed=True)
+                items = search_by_source(query, source=source, limit=8)
                 self._send_json(200, {"items": items, "source": source})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc), "items": [], "source": source})

@@ -12,9 +12,21 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=37" />
+  <link rel="stylesheet" href="./styles.css?v=38" />
 </head>
 <body data-theme="cyber-neon">
+  <!-- Animated Startup Brand Intro (Non-blocking, fades out cleanly) -->
+  <div id="appSplashIntro" class="splash-intro" aria-hidden="true">
+    <div class="splash-logo-wrap">
+      <div class="splash-ring"></div>
+      <div class="splash-emblem">
+        <span class="splash-bar b1"></span>
+        <span class="splash-bar b2"></span>
+        <span class="splash-bar b3"></span>
+      </div>
+    </div>
+    <div class="splash-title">PARTY BY AKSHIT</div>
+  </div>
   <!-- Subtle ambient glow -->
   <div class="ambient-bg" aria-hidden="true">
     <div class="ambient-orb orb-1"></div>
@@ -90,8 +102,10 @@
           <div class="sr-head">
             <span id="srStatusLabel">Search Results</span>
             <div class="src-pill-group" id="deskSourceSwitch" role="group" aria-label="Stream Source">
-              <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn</button>
+              <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn HD</button>
+              <button type="button" class="src-pill" data-source="ytmusic">YT Music</button>
               <button type="button" class="src-pill" data-source="youtube">YouTube</button>
+              <button type="button" class="src-pill" data-source="all">All</button>
             </div>
             <button type="button" class="sr-close" id="closeSearchResultsBtn">&times;</button>
           </div>
@@ -210,8 +224,10 @@
         <div class="sb-top-head">
           <h2>Search</h2>
           <div class="src-pill-group" id="mobSourceSwitch" role="group" aria-label="Stream Source">
-            <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn HD</button>
+            <button type="button" class="src-pill active" data-source="jiosaavn">JioSaavn</button>
+            <button type="button" class="src-pill" data-source="ytmusic">YT Music</button>
             <button type="button" class="src-pill" data-source="youtube">YouTube</button>
+            <button type="button" class="src-pill" data-source="all">All</button>
           </div>
         </div>
 
@@ -464,8 +480,10 @@
           <label class="field-block">
             <span>Music Stream Source</span>
             <select id="streamSourceSelect">
-              <option value="jiosaavn">JioSaavn (HD Audio • Best for CarPlay)</option>
-              <option value="youtube">YouTube (All Videos &amp; Remixes)</option>
+              <option value="jiosaavn">JioSaavn HD (Fastest • Best for CarPlay)</option>
+              <option value="ytmusic">YouTube Music (Official Songs)</option>
+              <option value="youtube">YouTube (Videos, Remixes &amp; All Tracks)</option>
+              <option value="all">All Sources (JioSaavn + YT Music Mix)</option>
             </select>
           </label>
 
@@ -890,6 +908,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=35"></script>
+  <script type="module" src="./src/app.js?v=36"></script>
 </body>
 </html>
