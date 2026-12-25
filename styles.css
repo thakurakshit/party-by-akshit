@@ -3719,3 +3719,163 @@ body.no-active-track .bottom-player-bar {
   line-height: 1.45;
   padding: 12px;
 }
+
+/* Smooth Shimmer Skeleton Loaders (Eliminates Black/Blank Screens Everywhere) */
+@keyframes skelShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skel {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 25%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.05) 75%
+  );
+  background-size: 220% 100%;
+  animation: skelShimmer 1.25s linear infinite;
+  border-radius: 8px;
+}
+.hq-thumb,
+.mix-cover-wrap,
+.lib-pl-cover,
+.opened-playlist-cover,
+.sr-thumb,
+.track-thumb,
+.np-art,
+.bp-art,
+.mfp-art-box {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.skel-quick-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.skel-quick-thumb {
+  width: 54px;
+  height: 54px;
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.skel-mix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.skel-mix-cover {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+}
+.skel-crate-card {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  row-gap: 6px;
+  padding: 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.skel-crate-cover {
+  grid-row: 1 / span 2;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+}
+.skel-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.skel-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.skel-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.skel-line-lg {
+  height: 15px;
+  border-radius: 999px;
+}
+.skel-line-md {
+  height: 12px;
+  border-radius: 999px;
+}
+.skel-line-sm {
+  height: 9px;
+  border-radius: 999px;
+}
+.skel-pill {
+  width: 56px;
+  height: 26px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.skel-chip {
+  width: 84px;
+  height: 24px;
+  border-radius: 999px;
+}
+.skel-lyric-line {
+  height: 18px;
+  border-radius: 999px;
+  margin: 4px 0;
+}
+.skel-owner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.skel-transfer-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0 2px;
+}
+.skel-transfer-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.skel-list-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (max-width: 820px) {
+  .skel-quick-card {
+    height: 48px;
+  }
+  .skel-quick-thumb {
+    width: 48px;
+    height: 48px;
+  }
+}

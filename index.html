@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://i.scdn.co" crossorigin />
   <link rel="preconnect" href="https://image-cdn-ak.spotifycdn.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=42" />
+  <link rel="stylesheet" href="./styles.css?v=43" />
 </head>
 <body data-theme="cyber-neon" class="no-active-track">
   <!-- Animated Startup Brand Intro (Solid opaque until session resolves so Auth never flashes behind it) -->
@@ -443,6 +443,19 @@
         </div>
 
         <div class="auth-error" id="transferStatusMsg" hidden></div>
+
+        <div id="transferLoadingSkeleton" class="skel-transfer-wrap" hidden aria-hidden="true">
+          <div class="skel-transfer-head">
+            <div class="skel skel-line-lg" style="width:48%;"></div>
+            <div class="skel skel-line-md" style="width:32%;"></div>
+          </div>
+          <div class="skel-list-col">
+            <div class="skel-search-row"><div class="skel skel-thumb"></div><div class="skel-lines"><div class="skel skel-line-md" style="width:68%;"></div><div class="skel skel-line-sm" style="width:42%;"></div></div><div class="skel skel-pill"></div></div>
+            <div class="skel-search-row"><div class="skel skel-thumb"></div><div class="skel-lines"><div class="skel skel-line-md" style="width:55%;"></div><div class="skel skel-line-sm" style="width:36%;"></div></div><div class="skel skel-pill"></div></div>
+            <div class="skel-search-row"><div class="skel skel-thumb"></div><div class="skel-lines"><div class="skel skel-line-md" style="width:76%;"></div><div class="skel skel-line-sm" style="width:46%;"></div></div><div class="skel skel-pill"></div></div>
+            <div class="skel-search-row"><div class="skel skel-thumb"></div><div class="skel-lines"><div class="skel skel-line-md" style="width:60%;"></div><div class="skel skel-line-sm" style="width:38%;"></div></div><div class="skel skel-pill"></div></div>
+          </div>
+        </div>
 
         <div id="transferPreviewSection" class="transfer-preview-section" hidden>
           <div class="transfer-dest-grid">
@@ -978,6 +991,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=40"></script>
+  <script type="module" src="./src/app.js?v=41"></script>
 </body>
 </html>
