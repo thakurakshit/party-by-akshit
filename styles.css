@@ -63,7 +63,7 @@ html, body {
 }
 .ambient-orb { display: none; }
 
-/* Fast Animated Startup Logo Splash */
+/* Fast Animated Startup Logo Splash (Solid until session resolved) */
 .splash-intro {
   position: fixed;
   inset: 0;
@@ -73,9 +73,16 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 18px;
-  background: radial-gradient(circle at 50% 44%, rgba(0, 229, 255, 0.15), #070910 64%);
+  background: radial-gradient(circle at 50% 44%, rgba(0, 229, 255, 0.16), #070910 64%), #070910;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.32s ease, transform 0.32s ease, visibility 0.32s ease;
+}
+.splash-intro.splash-done {
+  opacity: 0;
+  transform: scale(1.03);
+  visibility: hidden;
   pointer-events: none;
-  animation: splashFadeOut 0.36s ease 0.85s forwards;
 }
 .splash-logo-wrap {
   position: relative;
@@ -3461,4 +3468,221 @@ body.wv-nav-inset .toast-stack {
 }
 .mfp-ctrl-btn.active-sleep {
   color: var(--accent);
+}
+
+/* Custom Sleep Timer Row */
+.sleep-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.sleep-custom-row input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(8, 10, 16, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-main);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+}
+.sleep-custom-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Hide Bottom Player Timeline Bar When No Song Is Active */
+body.no-active-track .bottom-player-bar {
+  display: none !important;
+}
+@media (min-width: 821px) {
+  body.no-active-track .playlists-sidebar,
+  body.no-active-track .library-card,
+  body.no-active-track .player-card {
+    height: calc(100vh - 96px);
+  }
+  body.no-active-track .app-layout {
+    padding-bottom: 12px;
+  }
+}
+@media (max-width: 820px) {
+  body.no-active-track .app-layout {
+    padding-bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+  body.no-active-track.wv-nav-inset .app-layout {
+    padding-bottom: calc(106px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Dedicated Owner Control Page Outside Settings */
+.owner-topbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(0, 229, 255, 0.38);
+  background: rgba(0, 229, 255, 0.12);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.owner-topbar-btn:hover,
+.owner-topbar-btn.active {
+  background: rgba(0, 229, 255, 0.24);
+  box-shadow: 0 0 12px var(--accent-glow);
+  transform: translateY(-1px);
+}
+.owner-dashboard-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.owner-view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.owner-view-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.owner-view-h2 {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.24rem;
+  color: var(--text-main);
+}
+.owner-panel-page {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.35fr);
+  gap: 14px;
+  align-items: start;
+}
+.owner-security-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(12, 15, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.owner-key-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(8, 10, 16, 0.85);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+.owner-accounts-list-full {
+  max-height: 440px;
+  overflow-y: auto;
+}
+@media (max-width: 960px) {
+  .owner-panel-page {
+    grid-template-columns: 1fr;
+  }
+  .owner-topbar-btn {
+    padding: 5px 10px;
+    font-size: 0.72rem;
+  }
+}
+
+/* Synced BitChord-Style Live Lyrics Overlay */
+.desk-lyrics-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.desk-lyrics-btn.active,
+.desk-lyrics-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(0, 229, 255, 0.12);
+}
+.lyrics-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: 16px;
+  background: rgba(8, 11, 20, 0.86);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.mfp-lyrics-overlay {
+  inset: 4px min(8vw, 24px);
+  border-radius: 18px;
+  box-shadow: 0 22px 46px rgba(0, 0, 0, 0.65);
+  touch-action: pan-y;
+}
+.lyrics-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 26px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+}
+.lyrics-scroll::-webkit-scrollbar {
+  display: none;
+}
+.lyric-line {
+  border: none;
+  background: transparent;
+  padding: 3px 4px;
+  text-align: left;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.42);
+  cursor: pointer;
+  transition: color 0.18s ease, transform 0.18s ease;
+}
+.lyric-line.past {
+  color: rgba(255, 255, 255, 0.28);
+}
+.lyric-line.active {
+  color: #ffffff;
+  font-size: 1.2rem;
+  text-shadow: 0 0 18px var(--accent-glow);
+  transform: translateX(2px);
+}
+.lyric-line.plain-line {
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 0.96rem;
+  cursor: default;
+}
+.lyrics-status {
+  margin: auto;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+  line-height: 1.45;
+  padding: 12px;
 }

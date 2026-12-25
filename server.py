@@ -1250,6 +1250,21 @@ def _parse_iso_duration(iso_val: str) -> int:
     return h * 3600 + mins * 60 + sec
 
 
+def _spotify_track_cover(sp_uri: str) -> str:
+    m = re.search(r"spotify:track:([A-Za-z0-9]+)", sp_uri or "")
+    if not m:
+        return ""
+    tid = m.group(1)
+    try:
+        oe_url = f"https://open.spotify.com/oembed?url=https://open.spotify.com/track/{tid}"
+        req = urllib.request.Request(oe_url, headers={"User-Agent": _YT_UA})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        return (data.get("thumbnail_url") or "").strip()
+    except Exception:
+        return ""
+
+
 def _extract_spotify_source(url: str):
     m = re.search(r"open\.spotify\.com/(?:intl-[^/]+/)?(playlist|album|track)/([A-Za-z0-9]+)", url)
     if not m:
@@ -1263,6 +1278,15 @@ def _extract_spotify_source(url: str):
     nd = json.loads(nm.group(1))
     ent = (((nd.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
     pl_title = (ent.get("name") or ent.get("title") or "Spotify Import").strip()
+
+    cover_sources = ((ent.get("coverArt") or {}).get("sources") or [])
+    vi_imgs = ((ent.get("visualIdentity") or {}).get("image") or [])
+    pl_cover = ""
+    if cover_sources and isinstance(cover_sources[0], dict):
+        pl_cover = (cover_sources[0].get("url") or "").strip()
+    elif vi_imgs and isinstance(vi_imgs[-1], dict):
+        pl_cover = (vi_imgs[-1].get("url") or "").strip()
+
     songs = []
     if kind == "track":
         artists = ", ".join(a.get("name", "") for a in (ent.get("artists") or []) if a.get("name")) or ent.get("subtitle") or ""
@@ -1271,15 +1295,35 @@ def _extract_spotify_source(url: str):
                 "title": (ent.get("name") or ent.get("title") or "").strip(),
                 "artist": artists.replace("\xa0", " ").strip(),
                 "duration": int((ent.get("duration") or 0) / 1000) or 190,
+                "thumbnail": pl_cover or _spotify_track_cover(ent.get("uri") or f"spotify:track:{sp_id}"),
             })
     else:
-        for tr in (ent.get("trackList") or []):
+        raw_tracks = (ent.get("trackList") or [])[:100]
+        uris = [tr.get("uri") or "" for tr in raw_tracks]
+        # Fetch exact Spotify album cover art in parallel (fast oEmbed, preserved across JioSaavn/YT streams)
+        covers = [""] * len(uris)
+        try:
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                covers = list(ex.map(_spotify_track_cover, uris[:45])) + [""] * max(0, len(uris) - 45)
+        except Exception:
+            pass
+        for tr, cov in zip(raw_tracks, covers):
             t_title = (tr.get("title") or "").strip()
             t_artist = (tr.get("subtitle") or "").replace("\xa0", " ").strip()
             t_dur = int((tr.get("duration") or 0) / 1000) or 190
             if t_title:
-                songs.append({"title": t_title, "artist": t_artist, "duration": t_dur})
-    return {"platform": "Spotify", "playlistTitle": pl_title, "songs": songs[:100]}
+                songs.append({
+                    "title": t_title,
+                    "artist": t_artist,
+                    "duration": t_dur,
+                    "thumbnail": cov or pl_cover,
+                })
+    return {
+        "platform": "Spotify",
+        "playlistTitle": pl_title,
+        "playlistCover": pl_cover,
+        "songs": songs[:100],
+    }
 
 
 def _extract_youtube_playlist_source(url: str):
@@ -1501,6 +1545,7 @@ def _match_one_transfer_song(item: dict):
     title = (item.get("title") or "").strip()
     artist = (item.get("artist") or "").strip()
     vid = (item.get("videoId") or "").strip()
+    sp_thumb = (item.get("thumbnail") or "").strip()
     dur = int(item.get("duration") or 190) or 190
     if not title and not vid:
         return {"matched": False, "title": title, "artist": artist}
@@ -1512,10 +1557,31 @@ def _match_one_transfer_song(item: dict):
             "title": title,
             "artist": artist or "YouTube",
             "duration": dur,
-            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "thumbnail": sp_thumb or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
         }
 
-    query = f"{title} {artist}".strip() if artist else title
+    # Prefer JioSaavn 320kbps AAC direct audio stream first (high quality + smooth CarPlay)
+    first_artist = artist.split(",")[0].strip() if artist else ""
+    query = f"{title} {first_artist}".strip() if first_artist else title
+    try:
+        saavn_hits = search_jiosaavn(query, limit=3)
+        if saavn_hits:
+            best = saavn_hits[0]
+            return {
+                "matched": True,
+                "videoId": best["videoId"],
+                "saavnId": best.get("saavnId") or "",
+                "url": best["url"],
+                "sourceType": "audio",
+                "streamSource": "jiosaavn",
+                "title": title or best["title"],
+                "artist": artist or best.get("artist") or "JioSaavn",
+                "duration": dur or best.get("duration") or 190,
+                "thumbnail": sp_thumb or best.get("thumbnail") or "",
+            }
+    except Exception:
+        pass
+
     alt = find_embeddable_alternative(query, exclude_vid=vid)
     if alt:
         return {
@@ -1524,9 +1590,74 @@ def _match_one_transfer_song(item: dict):
             "title": title or alt["title"],
             "artist": artist or alt.get("artist") or "YouTube",
             "duration": alt.get("duration") or dur,
-            "thumbnail": alt.get("thumbnail") or f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg",
+            "thumbnail": sp_thumb or alt.get("thumbnail") or f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg",
         }
     return {"matched": False, "title": title, "artist": artist}
+
+
+_LYRICS_CACHE = {}
+_LYRICS_LOCK = threading.Lock()
+
+
+def fetch_synced_lyrics(title: str, artist: str = "", duration: int = 0):
+    clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", (title or "")).strip() or (title or "").strip()
+    clean_artist = (artist or "").split(",")[0].split("•")[0].strip()
+    if clean_artist.lower() in ("custom song", "youtube", "jiosaavn", "pick any song"):
+        clean_artist = ""
+    cache_key = f"{clean_title.lower()}|{clean_artist.lower()}"
+    now = time.time()
+    with _LYRICS_LOCK:
+        cached = _LYRICS_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < 3600:
+            return cached[0]
+
+    candidates = []
+    queries = []
+    if clean_title and clean_artist:
+        queries.append(f"track_name={urllib.parse.quote(clean_title)}&artist_name={urllib.parse.quote(clean_artist)}")
+    if clean_title:
+        queries.append(f"q={urllib.parse.quote((clean_title + ' ' + clean_artist).strip())}")
+        if clean_artist:
+            queries.append(f"q={urllib.parse.quote(clean_title)}")
+
+    for qs_part in queries:
+        try:
+            u = f"https://lrclib.net/api/search?{qs_part}"
+            req = urllib.request.Request(u, headers={"User-Agent": "PartyByAkshit/3.2"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                rows = json.loads(resp.read().decode("utf-8", "ignore"))
+            if isinstance(rows, list) and rows:
+                candidates = rows
+                break
+        except Exception:
+            pass
+
+    picked = None
+    best_score = -999
+    for row in candidates[:8]:
+        if not isinstance(row, dict):
+            continue
+        has_sync = bool((row.get("syncedLyrics") or "").strip())
+        has_plain = bool((row.get("plainLyrics") or "").strip())
+        if not has_sync and not has_plain:
+            continue
+        sc = (100 if has_sync else 30)
+        if duration and row.get("duration"):
+            sc -= min(40, abs(int(row["duration"]) - int(duration)) * 0.5)
+        if sc > best_score:
+            best_score = sc
+            picked = row
+
+    result = {
+        "syncedLyrics": (picked.get("syncedLyrics") or "").strip() if picked else "",
+        "plainLyrics": (picked.get("plainLyrics") or "").strip() if picked else "",
+        "trackName": picked.get("trackName") if picked else clean_title,
+        "artistName": picked.get("artistName") if picked else clean_artist,
+        "source": "lrclib" if picked else "none",
+    }
+    with _LYRICS_LOCK:
+        _LYRICS_CACHE[cache_key] = (result, now)
+    return result
 
 
 def match_transfer_batch(items: list):
@@ -1653,6 +1784,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(200, {"items": items, "source": source})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc), "items": [], "source": source})
+            return
+
+        if parsed.path == "/api/lyrics":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            title = (qs.get("title") or [""])[0].strip()
+            artist = (qs.get("artist") or [""])[0].strip()
+            dur = int((qs.get("duration") or ["0"])[0] or 0)
+            if not title:
+                self._send_json(400, {"error": "Missing title"})
+                return
+            try:
+                self._send_json(200, fetch_synced_lyrics(title, artist=artist, duration=dur))
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc), "syncedLyrics": "", "plainLyrics": ""})
             return
 
         if parsed.path == "/api/find-embed":
