@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://i.scdn.co" crossorigin />
   <link rel="preconnect" href="https://image-cdn-ak.spotifycdn.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=43" />
+  <link rel="stylesheet" href="./styles.css?v=44" />
 </head>
 <body data-theme="cyber-neon" class="no-active-track">
   <!-- Animated Startup Brand Intro (Solid opaque until session resolves so Auth never flashes behind it) -->
@@ -292,6 +292,18 @@
               <button type="button" class="btn btn-ghost btn-sm" id="saveOwnerKeyBtn">Save Key</button>
             </div>
             <button type="button" class="btn btn-ghost btn-sm" id="copyOwnerLinkBtn">Copy 1-Tap Phone Owner Link</button>
+
+            <div class="owner-spotify-setup" id="ownerSpotifySetupCard">
+              <div class="owner-accounts-head">
+                <span class="owner-panel-title" style="margin:0;">Spotify Account Connect</span>
+                <span class="owner-acct-pill" id="ownerSpotifyStatusPill">Setup Needed</span>
+              </div>
+              <div class="row-actions">
+                <input type="text" id="spotifyClientIdInput" placeholder="Spotify Client ID (from developer.spotify.com)" class="owner-key-input" />
+                <button type="button" class="btn btn-ghost btn-sm" id="saveSpotifyClientIdBtn">Save ID</button>
+              </div>
+              <div class="owner-accounts-sub">Redirect URIs: <code>https://party-by-akshit.onrender.com/api/spotify/callback</code> &amp; <code>http://127.0.0.1:8765/api/spotify/callback</code></div>
+            </div>
           </div>
 
           <div class="owner-accounts-box" id="ownerAccountsPanel">
@@ -420,7 +432,42 @@
 
         <div class="tab-switch">
           <button type="button" class="tab-btn active" id="transferTabLink">Paste Playlist Link</button>
+          <button type="button" class="tab-btn" id="transferTabSpotify">Spotify Account</button>
           <button type="button" class="tab-btn" id="transferTabText">Paste Song List / CSV</button>
+        </div>
+
+        <div id="transferSpotifyPane" class="transfer-pane" hidden>
+          <div id="spotifySetupBox" class="spotify-pane-card" hidden>
+            <div class="spotify-card-title">Connect Private Spotify Playlists &amp; Liked Songs</div>
+            <p class="transfer-hint">Transfer your Private Playlists &amp; Liked Songs with 100% ad-free playback. Create a free app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" style="color:#1ed760;">developer.spotify.com/dashboard</a>, add Redirect URIs <code>https://party-by-akshit.onrender.com/api/spotify/callback</code> and <code>http://127.0.0.1:8765/api/spotify/callback</code>, and paste the Client ID once:</p>
+            <div class="row-actions">
+              <input type="text" id="spotifyQuickCidInput" placeholder="Paste Spotify Client ID (32 chars)" class="owner-key-input" />
+              <button type="button" class="btn btn-spotify btn-sm" id="spotifyQuickSaveBtn">Save &amp; Connect</button>
+            </div>
+          </div>
+
+          <div id="spotifyConnectBox" class="spotify-pane-card" hidden>
+            <div class="spotify-card-title">Import Private Playlists &amp; Liked Songs</div>
+            <p class="transfer-hint">Connect your Spotify account to view all Private &amp; Public playlists + Liked Songs and transfer them in 1 click (100% ad-free audio).</p>
+            <button type="button" class="btn btn-spotify" id="spotifyConnectBtn">Connect Spotify Account</button>
+          </div>
+
+          <div id="spotifyLibraryBox" class="spotify-pane-card" hidden>
+            <div class="spotify-user-bar">
+              <div class="spotify-user-info">
+                <div class="spotify-user-dot">S</div>
+                <div>
+                  <strong id="spotifyProfileName">Spotify Connected</strong>
+                  <div class="owner-accounts-sub">Tap any playlist or Liked Songs to transfer ad-free</div>
+                </div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="spotifyRefreshPlBtn">Refresh</button>
+                <button type="button" class="btn btn-danger btn-sm" id="spotifyDisconnectBtn">Disconnect</button>
+              </div>
+            </div>
+            <div id="spotifyPlaylistsList" class="spotify-pl-list"></div>
+          </div>
         </div>
 
         <div id="transferLinkPane" class="transfer-pane">
@@ -991,6 +1038,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=41"></script>
+  <script type="module" src="./src/app.js?v=42"></script>
 </body>
 </html>

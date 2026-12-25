@@ -354,7 +354,7 @@ def save_state(uid: str, id_token: str, payload: dict):
     }
     _http_json(
         f"{FIREBASE_DB_URL}/userStates/{uid}.json?auth={urllib.parse.quote(id_token)}",
-        method="PUT",
+        method="PATCH",
         payload=state_obj,
         timeout=15,
     )
@@ -399,3 +399,64 @@ def delete_account_by_owner(owner_id_token: str, target_uid: str):
         return True, None
     except Exception as exc:
         return False, _friendly_auth_error(str(exc), is_owner=True)
+
+
+def get_spotify_client_id(id_token: str = "") -> str:
+    try:
+        suffix = f"?auth={urllib.parse.quote(id_token)}" if id_token else ""
+        res = _http_json(f"{FIREBASE_DB_URL}/config/spotifyClientId.json{suffix}", timeout=5)
+        return str(res).strip() if isinstance(res, str) and res.strip() else ""
+    except Exception:
+        return ""
+
+
+def set_spotify_client_id(owner_id_token: str, client_id: str) -> bool:
+    try:
+        _http_json(
+            f"{FIREBASE_DB_URL}/config/spotifyClientId.json?auth={urllib.parse.quote(owner_id_token)}",
+            method="PUT",
+            payload=(client_id or "").strip(),
+            timeout=6,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def get_user_spotify(uid: str, id_token: str):
+    if not uid or not id_token:
+        return None
+    try:
+        res = _http_json(
+            f"{FIREBASE_DB_URL}/userStates/{uid}/spotify.json?auth={urllib.parse.quote(id_token)}",
+            timeout=8,
+        )
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def save_user_spotify(uid: str, id_token: str, spotify_data: dict):
+    if not uid or not id_token or not isinstance(spotify_data, dict):
+        return False
+    _http_json(
+        f"{FIREBASE_DB_URL}/userStates/{uid}/spotify.json?auth={urllib.parse.quote(id_token)}",
+        method="PUT",
+        payload=spotify_data,
+        timeout=10,
+    )
+    return True
+
+
+def clear_user_spotify(uid: str, id_token: str):
+    if not uid or not id_token:
+        return False
+    try:
+        _http_json(
+            f"{FIREBASE_DB_URL}/userStates/{uid}/spotify.json?auth={urllib.parse.quote(id_token)}",
+            method="DELETE",
+            timeout=8,
+        )
+        return True
+    except Exception:
+        return False

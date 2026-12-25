@@ -16,6 +16,7 @@ import socket
 import socketserver
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -1598,6 +1599,204 @@ def _match_one_transfer_song(item: dict):
 _LYRICS_CACHE = {}
 _LYRICS_LOCK = threading.Lock()
 
+_SPOTIFY_PENDING_OAUTH = {}
+_SPOTIFY_OAUTH_LOCK = threading.Lock()
+_RUNTIME_SPOTIFY_CLIENT_ID = (os.environ.get("SPOTIFY_CLIENT_ID") or "").strip()
+_RUNTIME_SPOTIFY_CLIENT_SECRET = (os.environ.get("SPOTIFY_CLIENT_SECRET") or "").strip()
+
+
+def _get_effective_spotify_client_id(uid: str = "", id_token: str = "") -> str:
+    if _RUNTIME_SPOTIFY_CLIENT_ID:
+        return _RUNTIME_SPOTIFY_CLIENT_ID
+    env_cid = (os.environ.get("SPOTIFY_CLIENT_ID") or "").strip()
+    if env_cid:
+        return env_cid
+    if not IS_CLOUD:
+        with STATE_LOCK:
+            db = _load_accounts_db()
+            local_cid = (db.get("config") or {}).get("spotifyClientId", "").strip()
+            if local_cid:
+                return local_cid
+    if uid and id_token:
+        sp = firebase_sync.get_user_spotify(uid, id_token)
+        if isinstance(sp, dict) and (sp.get("clientId") or "").strip():
+            return sp["clientId"].strip()
+    fb_cid = firebase_sync.get_spotify_client_id(id_token)
+    if fb_cid:
+        return fb_cid
+    return ""
+
+
+def _spotify_form_post(url: str, form_dict: dict, timeout: int = 12) -> dict:
+    body = urllib.parse.urlencode(form_dict).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "PartyByAkshit/3.4",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", "ignore")
+        try:
+            err_obj = json.loads(raw)
+            msg = err_obj.get("error_description") or err_obj.get("error") or str(err)
+        except Exception:
+            msg = raw or str(err)
+        raise ValueError(f"Spotify error: {msg}") from err
+
+
+def _spotify_api_get(url: str, access_token: str, timeout: int = 12) -> dict:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "PartyByAkshit/3.4",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", "ignore")
+        raise ValueError(f"Spotify API HTTP {err.code}: {raw[:160]}") from err
+
+
+def _ensure_valid_spotify_token(uid: str, id_token: str):
+    sp = firebase_sync.get_user_spotify(uid, id_token)
+    if not isinstance(sp, dict) or not sp.get("accessToken"):
+        return None, None
+    now_ms = int(time.time() * 1000)
+    expires_at = int(sp.get("expiresAt") or 0)
+    if now_ms < expires_at - 90_000:
+        return sp["accessToken"], sp
+    refresh_tok = (sp.get("refreshToken") or "").strip()
+    cid = (sp.get("clientId") or "").strip() or _get_effective_spotify_client_id(uid, id_token)
+    if not refresh_tok or not cid:
+        return None, None
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_tok,
+        "client_id": cid,
+    }
+    if _RUNTIME_SPOTIFY_CLIENT_SECRET:
+        form["client_secret"] = _RUNTIME_SPOTIFY_CLIENT_SECRET
+    tok = _spotify_form_post("https://accounts.spotify.com/api/token", form)
+    updated = dict(sp)
+    updated["accessToken"] = tok["access_token"]
+    if tok.get("refresh_token"):
+        updated["refreshToken"] = tok["refresh_token"]
+    updated["expiresAt"] = int(time.time() * 1000) + int(tok.get("expires_in") or 3600) * 1000
+    firebase_sync.save_user_spotify(uid, id_token, updated)
+    return updated["accessToken"], updated
+
+
+def spotify_fetch_user_playlists(access_token: str) -> list:
+    playlists = []
+    try:
+        liked = _spotify_api_get("https://api.spotify.com/v1/me/tracks?limit=1", access_token)
+        liked_total = int(liked.get("total") or 0)
+        playlists.append({
+            "id": "__liked__",
+            "name": "Liked Songs",
+            "owner": "Spotify Library",
+            "public": False,
+            "trackCount": liked_total,
+            "cover": "",
+            "isLiked": True,
+        })
+    except Exception:
+        pass
+
+    next_url = "https://api.spotify.com/v1/me/playlists?limit=50"
+    while next_url and len(playlists) < 80:
+        data = _spotify_api_get(next_url, access_token)
+        for item in (data.get("items") or []):
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            imgs = item.get("images") or []
+            cover = (imgs[0].get("url") or "") if (imgs and isinstance(imgs[0], dict)) else ""
+            tracks_info = item.get("tracks") or {}
+            owner_name = ((item.get("owner") or {}).get("display_name") or "").strip()
+            playlists.append({
+                "id": item["id"],
+                "name": (item.get("name") or "Spotify Playlist").strip(),
+                "owner": owner_name or "Spotify",
+                "public": bool(item.get("public")),
+                "trackCount": int(tracks_info.get("total") or 0),
+                "cover": cover,
+                "isLiked": False,
+            })
+        next_url = data.get("next")
+    return playlists
+
+
+def spotify_fetch_playlist_tracks(access_token: str, playlist_id: str) -> dict:
+    songs = []
+    pl_title = "Spotify Playlist"
+    pl_cover = ""
+
+    if playlist_id == "__liked__":
+        pl_title = "Liked Songs"
+        next_url = "https://api.spotify.com/v1/me/tracks?limit=50"
+        while next_url and len(songs) < 100:
+            data = _spotify_api_get(next_url, access_token)
+            for row in (data.get("items") or []):
+                tr = (row or {}).get("track") or {}
+                if not isinstance(tr, dict) or not tr.get("name"):
+                    continue
+                artists = ", ".join(a.get("name", "") for a in (tr.get("artists") or []) if a.get("name"))
+                imgs = ((tr.get("album") or {}).get("images") or [])
+                cov = (imgs[0].get("url") or "") if (imgs and isinstance(imgs[0], dict)) else ""
+                if not pl_cover and cov:
+                    pl_cover = cov
+                songs.append({
+                    "title": tr["name"].strip(),
+                    "artist": artists.strip(),
+                    "duration": int((tr.get("duration_ms") or 0) / 1000) or 190,
+                    "thumbnail": cov,
+                })
+                if len(songs) >= 100:
+                    break
+            next_url = data.get("next")
+    else:
+        safe_id = urllib.parse.quote(playlist_id)
+        meta = _spotify_api_get(f"https://api.spotify.com/v1/playlists/{safe_id}?fields=name,images", access_token)
+        pl_title = (meta.get("name") or "Spotify Playlist").strip()
+        m_imgs = meta.get("images") or []
+        pl_cover = (m_imgs[0].get("url") or "") if (m_imgs and isinstance(m_imgs[0], dict)) else ""
+        next_url = f"https://api.spotify.com/v1/playlists/{safe_id}/tracks?limit=100"
+        while next_url and len(songs) < 100:
+            data = _spotify_api_get(next_url, access_token)
+            for row in (data.get("items") or []):
+                tr = (row or {}).get("track") or {}
+                if not isinstance(tr, dict) or not tr.get("name") or tr.get("type") == "episode":
+                    continue
+                artists = ", ".join(a.get("name", "") for a in (tr.get("artists") or []) if a.get("name"))
+                imgs = ((tr.get("album") or {}).get("images") or [])
+                cov = (imgs[0].get("url") or "") if (imgs and isinstance(imgs[0], dict)) else ""
+                songs.append({
+                    "title": tr["name"].strip(),
+                    "artist": artists.strip(),
+                    "duration": int((tr.get("duration_ms") or 0) / 1000) or 190,
+                    "thumbnail": cov or pl_cover,
+                })
+                if len(songs) >= 100:
+                    break
+            next_url = data.get("next")
+
+    return {
+        "platform": "Spotify Account",
+        "playlistTitle": pl_title,
+        "playlistCover": pl_cover,
+        "songs": songs,
+    }
+
 
 def fetch_synced_lyrics(title: str, artist: str = "", duration: int = 0):
     clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", (title or "")).strip() or (title or "").strip()
@@ -1839,6 +2038,123 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(500, {"error": str(exc)})
             return
 
+        if parsed.path == "/api/spotify/status":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            uid = sess.get("uid", "")
+            id_tok = sess.get("idToken", "")
+            cid = _get_effective_spotify_client_id(uid, id_tok)
+            sp = firebase_sync.get_user_spotify(uid, id_tok)
+            connected = isinstance(sp, dict) and bool(sp.get("accessToken"))
+            prof = None
+            if connected:
+                prof = {
+                    "id": sp.get("id") or "",
+                    "displayName": sp.get("displayName") or "Spotify User",
+                    "image": sp.get("image") or "",
+                    "product": sp.get("product") or "free",
+                }
+            self._send_json(200, {
+                "configured": bool(cid),
+                "clientId": cid if user.get("role") == "owner" else "",
+                "connected": connected,
+                "profile": prof,
+            })
+            return
+
+        if parsed.path == "/api/spotify/playlists":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                access_tok, sp = _ensure_valid_spotify_token(sess.get("uid", ""), sess.get("idToken", ""))
+                if not access_tok:
+                    self._send_json(401, {"error": "Spotify not connected. Please connect Spotify first."})
+                    return
+                pls = spotify_fetch_user_playlists(access_tok)
+                self._send_json(200, {"playlists": pls, "profile": sp})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc), "playlists": []})
+            return
+
+        if parsed.path == "/api/spotify/callback":
+            qs = urllib.parse.parse_qs(parsed.query)
+            err_param = (qs.get("error") or [""])[0]
+            code = (qs.get("code") or [""])[0]
+            state_key = (qs.get("state") or [""])[0]
+
+            def send_callback_html(ok: bool, msg: str, popup_mode: bool = False):
+                safe_msg = html_lib.escape(msg)
+                title = "Spotify Connected" if ok else "Spotify Connection Issue"
+                color = "#1ed760" if ok else "#ff5470"
+                script = (
+                    f"<script>try{{if(window.opener){{window.opener.postMessage({{type:'spotify-connected',ok:{str(ok).lower()},message:{json.dumps(msg)}}},'*');window.close();}}else{{setTimeout(function(){{window.location.replace('/?spotify=' + ({str(ok).lower()} ? 'connected' : 'error'));}},900);}}}}catch(e){{}}</script>"
+                )
+                body = (
+                    f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    f"<title>{title}</title></head><body style='margin:0;min-height:100vh;display:grid;place-items:center;"
+                    f"background:#090b12;color:#f4f7ff;font-family:system-ui,sans-serif;text-align:center;padding:24px;'>"
+                    f"<div style='max-width:360px;padding:24px;border-radius:16px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);'>"
+                    f"<h2 style='margin:0 0 8px;color:{color};'>{title}</h2>"
+                    f"<p style='margin:0 0 16px;font-size:14px;color:#b8c0d4;'>{safe_msg}</p>"
+                    f"<a href='/?spotify={'connected' if ok else 'error'}' style='display:inline-block;padding:10px 18px;border-radius:999px;background:#1ed760;color:#08100a;font-weight:700;text-decoration:none;'>Back to PARTY BY AKSHIT</a>"
+                    f"</div>{script}</body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            if err_param or not code or not state_key:
+                send_callback_html(False, err_param or "Spotify login was cancelled.")
+                return
+
+            with _SPOTIFY_OAUTH_LOCK:
+                now_ts = time.time()
+                stale = [k for k, v in _SPOTIFY_PENDING_OAUTH.items() if now_ts - v.get("createdAt", 0) > 900]
+                for k in stale:
+                    _SPOTIFY_PENDING_OAUTH.pop(k, None)
+                pending = _SPOTIFY_PENDING_OAUTH.pop(state_key, None)
+
+            if not pending:
+                send_callback_html(False, "Spotify login session expired. Please click Connect Spotify again.")
+                return
+
+            try:
+                form = {
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": pending["redirectUri"],
+                    "client_id": pending["clientId"],
+                    "code_verifier": pending["codeVerifier"],
+                }
+                if _RUNTIME_SPOTIFY_CLIENT_SECRET:
+                    form["client_secret"] = _RUNTIME_SPOTIFY_CLIENT_SECRET
+                tok = _spotify_form_post("https://accounts.spotify.com/api/token", form)
+                me = _spotify_api_get("https://api.spotify.com/v1/me", tok["access_token"])
+                imgs = me.get("images") or []
+                avatar = (imgs[0].get("url") or "") if (imgs and isinstance(imgs[0], dict)) else ""
+                sp_record = {
+                    "clientId": pending["clientId"],
+                    "accessToken": tok["access_token"],
+                    "refreshToken": tok.get("refresh_token") or "",
+                    "expiresAt": int(time.time() * 1000) + int(tok.get("expires_in") or 3600) * 1000,
+                    "id": me.get("id") or "",
+                    "displayName": (me.get("display_name") or me.get("id") or "Spotify User").strip(),
+                    "image": avatar,
+                    "product": me.get("product") or "free",
+                    "connectedAt": int(time.time() * 1000),
+                }
+                firebase_sync.save_user_spotify(pending["uid"], pending["idToken"], sp_record)
+                send_callback_html(True, f"Connected @{sp_record['displayName']}! Your Private Playlists & Liked Songs are ready.")
+            except Exception as exc:
+                send_callback_html(False, str(exc))
+            return
+
         super().do_GET()
 
     def do_POST(self):
@@ -1993,6 +2309,118 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 body = self._read_json_body()
                 results = match_transfer_batch(body.get("items") or [])
                 self._send_json(200, {"results": results})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/spotify/config":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                cid = (body.get("clientId") or "").strip()
+                if len(cid) < 16 or not re.fullmatch(r"[A-Za-z0-9]+", cid):
+                    self._send_json(400, {"error": "Enter a valid Spotify Client ID (32 letters/digits)."})
+                    return
+                uid = sess.get("uid", "")
+                id_tok = sess.get("idToken", "")
+                existing = firebase_sync.get_user_spotify(uid, id_tok) or {}
+                existing["clientId"] = cid
+                firebase_sync.save_user_spotify(uid, id_tok, existing)
+                if user.get("role") == "owner":
+                    global _RUNTIME_SPOTIFY_CLIENT_ID
+                    _RUNTIME_SPOTIFY_CLIENT_ID = cid
+                    firebase_sync.set_spotify_client_id(id_tok, cid)
+                    if not IS_CLOUD:
+                        with STATE_LOCK:
+                            db = _load_accounts_db()
+                            db["config"]["spotifyClientId"] = cid
+                            _save_accounts_db(db)
+                self._send_json(200, {"ok": True, "configured": True, "clientId": cid})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/spotify/auth-url":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                uid = sess.get("uid", "")
+                id_tok = sess.get("idToken", "")
+                cid = (body.get("clientId") or "").strip() or _get_effective_spotify_client_id(uid, id_tok)
+                if not cid:
+                    self._send_json(400, {"error": "Spotify Client ID is not configured yet."})
+                    return
+                host_hdr = (self.headers.get("Host") or "").strip()
+                fwd_proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+                if host_hdr.startswith("localhost:") or host_hdr.startswith("127.0.0.1:") or host_hdr in ("localhost", "127.0.0.1"):
+                    port_part = host_hdr.split(":")[1] if ":" in host_hdr else str(PORT)
+                    redirect_uri = f"http://127.0.0.1:{port_part}/api/spotify/callback"
+                else:
+                    scheme = "https" if (fwd_proto == "https" or IS_CLOUD or host_hdr.endswith(".onrender.com")) else "http"
+                    redirect_uri = f"{scheme}://{host_hdr}/api/spotify/callback"
+
+                verifier = secrets.token_urlsafe(48)
+                challenge_digest = hashlib.sha256(verifier.encode("ascii")).digest()
+                code_challenge = base64.urlsafe_b64encode(challenge_digest).decode("ascii").rstrip("=")
+                state_key = secrets.token_urlsafe(24)
+                with _SPOTIFY_OAUTH_LOCK:
+                    _SPOTIFY_PENDING_OAUTH[state_key] = {
+                        "uid": uid,
+                        "idToken": id_tok,
+                        "clientId": cid,
+                        "codeVerifier": verifier,
+                        "redirectUri": redirect_uri,
+                        "createdAt": time.time(),
+                    }
+
+                params = urllib.parse.urlencode({
+                    "client_id": cid,
+                    "response_type": "code",
+                    "redirect_uri": redirect_uri,
+                    "state": state_key,
+                    "code_challenge_method": "S256",
+                    "code_challenge": code_challenge,
+                    "scope": "playlist-read-private playlist-read-collaborative user-library-read",
+                    "show_dialog": "true",
+                })
+                auth_url = f"https://accounts.spotify.com/authorize?{params}"
+                self._send_json(200, {"authUrl": auth_url, "redirectUri": redirect_uri})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/spotify/disconnect":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            firebase_sync.clear_user_spotify(sess.get("uid", ""), sess.get("idToken", ""))
+            self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/spotify/playlist-tracks":
+            user, sess = _get_session_for_token(self._bearer_token())
+            if not user or not sess:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                playlist_id = (body.get("playlistId") or "").strip()
+                if not playlist_id:
+                    self._send_json(400, {"error": "Missing playlistId"})
+                    return
+                access_tok, _ = _ensure_valid_spotify_token(sess.get("uid", ""), sess.get("idToken", ""))
+                if not access_tok:
+                    self._send_json(401, {"error": "Spotify not connected. Please connect Spotify first."})
+                    return
+                res = spotify_fetch_playlist_tracks(access_tok, playlist_id)
+                self._send_json(200, res)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return
