@@ -51,12 +51,41 @@ const state = {
   centerView: 'home',
   libFilter: 'all',
   homeFilter: 'all',
+  lyrics: {
+    open: false,
+    trackKey: '',
+    renderedKey: '',
+    loading: false,
+    synced: false,
+    lines: [],
+    plainLines: [],
+    activeIdx: -1,
+    requestId: 0,
+  },
   transfer: {
     songs: [],
     platform: '',
+    playlistCover: '',
     importing: false,
   },
 };
+
+let splashMinReadyAt = Date.now() + 720;
+let splashHidden = false;
+function hideStartupSplash() {
+  if (splashHidden) return;
+  const delay = Math.max(0, splashMinReadyAt - Date.now());
+  const doHide = () => {
+    if (splashHidden) return;
+    splashHidden = true;
+    const el = $('appSplashIntro');
+    if (!el) return;
+    el.classList.add('splash-done');
+    setTimeout(() => el.remove(), 360);
+  };
+  if (delay === 0) doHide();
+  else setTimeout(doHide, delay);
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -470,13 +499,24 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
 
 function getFilteredLibraryTracks() {
   const crateId = state.settings.activeCrateId;
-
-  return state.tracks.filter((t) => {
+  const list = state.tracks.filter((t) => {
     if (crateId && crateId !== 'all') {
       return (t.crateIds || []).includes(crateId);
     }
     return true;
   });
+  if (crateId && crateId !== 'all') {
+    const crate = state.crates.find((c) => c.id === crateId);
+    if (Array.isArray(crate?.trackIds) && crate.trackIds.length > 0) {
+      const orderMap = new Map(crate.trackIds.map((id, i) => [id, i]));
+      list.sort((a, b) => {
+        const ia = orderMap.has(a.id) ? orderMap.get(a.id) : Number.MAX_SAFE_INTEGER;
+        const ib = orderMap.has(b.id) ? orderMap.get(b.id) : Number.MAX_SAFE_INTEGER;
+        return ia - ib;
+      });
+    }
+  }
+  return list;
 }
 
 function getCandidatePool(excludeId) {
@@ -486,7 +526,18 @@ function getCandidatePool(excludeId) {
   let pool = state.tracks.filter((t) => t.id !== excludeId);
   if (crateId && crateId !== 'all') {
     const inCrate = pool.filter((t) => (t.crateIds || []).includes(crateId));
-    if (inCrate.length > 0) pool = inCrate;
+    if (inCrate.length > 0) {
+      pool = inCrate;
+      const crate = state.crates.find((c) => c.id === crateId);
+      if (Array.isArray(crate?.trackIds) && crate.trackIds.length > 0) {
+        const orderMap = new Map(crate.trackIds.map((id, i) => [id, i]));
+        pool.sort((a, b) => {
+          const ia = orderMap.has(a.id) ? orderMap.get(a.id) : Number.MAX_SAFE_INTEGER;
+          const ib = orderMap.has(b.id) ? orderMap.get(b.id) : Number.MAX_SAFE_INTEGER;
+          return ia - ib;
+        });
+      }
+    }
   }
 
   if (energy === 'journey') {
@@ -984,6 +1035,10 @@ function getCrateCoverHtml(crateId, tracksInCrate) {
   if (crateId === 'all') {
     return '<div class="lib-pl-liked-art">♥</div>';
   }
+  const crate = state.crates.find((c) => c.id === crateId);
+  if (crate?.cover) {
+    return `<img class="lib-pl-single-img" src="${escapeHtml(crate.cover)}" alt="" loading="lazy" />`;
+  }
   const thumbs = tracksInCrate.map((t) => t.thumbnail).filter(Boolean).slice(0, 4);
   if (thumbs.length >= 4) {
     return `<div class="lib-pl-collage">${thumbs.map((u) => `<img src="${escapeHtml(u)}" alt="" loading="lazy" />`).join('')}</div>`;
@@ -995,12 +1050,17 @@ function getCrateCoverHtml(crateId, tracksInCrate) {
 }
 
 function setCenterView(view) {
-  const clean = (view === 'playlist' || view === 'search') ? view : 'home';
+  const clean = (view === 'playlist' || view === 'search' || view === 'owner') ? view : 'home';
   state.centerView = clean;
   $('homeDashboardView').hidden = clean !== 'home';
   $('playlistDetailView').hidden = clean !== 'playlist';
   $('searchBrowseView').hidden = clean !== 'search';
+  if ($('ownerDashboardView')) $('ownerDashboardView').hidden = clean !== 'owner';
   $('homeBtn').classList.toggle('active', clean === 'home');
+  if ($('topbarOwnerBtn')) $('topbarOwnerBtn').classList.toggle('active', clean === 'owner');
+  if (clean === 'owner' && state.currentUser?.role === 'owner') {
+    loadOwnerAccounts();
+  }
 }
 
 function renderSearchBrowsePage() {
@@ -1133,7 +1193,7 @@ function renderHomeDashboard() {
     { kind: 'crate', id: 'all', label: 'Liked & All Mix', thumb: '', liked: true },
     ...quickCrates.map((c) => {
       const trs = state.tracks.filter((t) => (t.crateIds || []).includes(c.id));
-      return { kind: 'crate', id: c.id, label: c.name, thumb: trs[0]?.thumbnail || '' };
+      return { kind: 'crate', id: c.id, label: c.name, thumb: c.cover || trs[0]?.thumbnail || '' };
     }),
   ];
   for (const tr of state.tracks) {
@@ -1177,7 +1237,8 @@ function renderHomeDashboard() {
 
     const card = document.createElement('button');
     card.className = 'mix-card';
-    const bgStyle = lead?.thumbnail ? `background-image:url(${escapeHtml(lead.thumbnail)});` : '';
+    const coverImg = crate.cover || lead?.thumbnail || '';
+    const bgStyle = coverImg ? `background-image:url(${escapeHtml(coverImg)});` : '';
     card.innerHTML = `
       <div class="mix-cover-wrap" style="${bgStyle}">
         <div class="mix-badge-strip">
@@ -1265,14 +1326,15 @@ function renderTrackList() {
   $('libCount').textContent = `${filteredLib.length} ${filteredLib.length === 1 ? 'song' : 'songs'}`;
 
   const coverEl = $('openedPlaylistCover');
+  const firstCover = activeCrate?.cover || filteredLib[0]?.thumbnail || '';
   if (state.settings.activeCrateId === 'all') {
     coverEl.style.backgroundImage = '';
     coverEl.style.background = 'linear-gradient(135deg, var(--accent), var(--accent-2))';
     coverEl.style.color = '#090b12';
     coverEl.textContent = '♥';
-  } else if (filteredLib[0]?.thumbnail) {
+  } else if (firstCover) {
     coverEl.style.background = '';
-    coverEl.style.backgroundImage = `url(${filteredLib[0].thumbnail})`;
+    coverEl.style.backgroundImage = `url(${firstCover})`;
     coverEl.textContent = '';
   } else {
     coverEl.style.background = '';
@@ -1424,10 +1486,176 @@ function renderMfpMoreList(activeTrack) {
   }
 }
 
+const lyricsMemoryCache = new Map();
+
+function parseLrcLines(lrcText) {
+  if (!lrcText) return [];
+  const out = [];
+  for (const rawLine of String(lrcText).split(/\r?\n/)) {
+    const matches = [...rawLine.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (!matches.length) continue;
+    const text = rawLine.replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g, '').trim();
+    if (!text) continue;
+    for (const m of matches) {
+      const time = Number(m[1]) * 60 + Number(m[2]);
+      if (Number.isFinite(time)) out.push({ time, text });
+    }
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+function getLyricsTrackKey(track) {
+  if (!track) return '';
+  return `${track.id || ''}|${track.title || ''}|${track.artist || ''}`;
+}
+
+async function ensureLyricsLoaded(track) {
+  const ly = state.lyrics;
+  if (!track) return;
+  const key = getLyricsTrackKey(track);
+  if (ly.trackKey === key && (ly.loading || ly.renderedKey === key)) return;
+
+  ly.trackKey = key;
+  ly.renderedKey = '';
+  ly.activeIdx = -1;
+  ly.lines = [];
+  ly.plainLines = [];
+  ly.synced = false;
+
+  if (lyricsMemoryCache.has(key)) {
+    const cached = lyricsMemoryCache.get(key);
+    ly.synced = cached.synced;
+    ly.lines = cached.lines;
+    ly.plainLines = cached.plainLines;
+    ly.loading = false;
+    renderLyricsViews(0);
+    return;
+  }
+
+  ly.loading = true;
+  const reqId = ++ly.requestId;
+  renderLyricsViews(0);
+  try {
+    const params = new URLSearchParams({
+      title: track.title || '',
+      artist: track.artist || '',
+      duration: String(Math.round(track.duration || 0)),
+    });
+    const res = await fetch(`/api/lyrics?${params.toString()}`, { headers: authHeaders() });
+    if (ly.requestId !== reqId || ly.trackKey !== key) return;
+    if (!res.ok) throw new Error('Lyrics unavailable');
+    const data = await res.json();
+    const lines = parseLrcLines(data.syncedLyrics || '');
+    const plainLines = !lines.length && data.plainLyrics
+      ? String(data.plainLyrics).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      : [];
+    const entry = { synced: lines.length > 0, lines, plainLines };
+    lyricsMemoryCache.set(key, entry);
+    ly.synced = entry.synced;
+    ly.lines = entry.lines;
+    ly.plainLines = entry.plainLines;
+  } catch (_) {
+    if (ly.requestId !== reqId || ly.trackKey !== key) return;
+    ly.lines = [];
+    ly.plainLines = [];
+    ly.synced = false;
+  } finally {
+    if (ly.requestId === reqId) {
+      ly.loading = false;
+      renderLyricsViews(state.lastSnapshot?.activeDeckId === 'B' ? state.lastSnapshot.deckB?.time || 0 : state.lastSnapshot?.deckA?.time || 0);
+    }
+  }
+}
+
+function renderLyricsViews(currentTimeSec = 0) {
+  const ly = state.lyrics;
+  const deskOverlay = $('deskLyricsOverlay');
+  const mfpOverlay = $('mfpLyricsOverlay');
+  const activeTrack = state.lastSnapshot?.activeTrack;
+  const showOverlay = Boolean(ly.open && activeTrack);
+  if (deskOverlay) deskOverlay.hidden = !showOverlay;
+  if (mfpOverlay) mfpOverlay.hidden = !showOverlay;
+  if ($('deskLyricsBtn')) $('deskLyricsBtn').classList.toggle('active', ly.open);
+  if ($('mfpLyricsBtn')) $('mfpLyricsBtn').classList.toggle('active', ly.open);
+  if (!showOverlay) return;
+
+  const containers = [$('deskLyricsScroll'), $('mfpLyricsScroll')].filter(Boolean);
+  if (ly.renderedKey !== ly.trackKey || ly.loading) {
+    ly.renderedKey = ly.loading ? '' : ly.trackKey;
+    for (const box of containers) {
+      box.innerHTML = '';
+      if (ly.loading) {
+        box.innerHTML = '<div class="lyrics-status">Loading high-quality lyrics...</div>';
+      } else if (ly.synced && ly.lines.length) {
+        ly.lines.forEach((ln, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'lyric-line';
+          btn.dataset.idx = String(idx);
+          btn.textContent = ln.text;
+          btn.onclick = () => engine.seekActiveDeck(ln.time);
+          box.appendChild(btn);
+        });
+      } else if (ly.plainLines.length) {
+        ly.plainLines.forEach((txt) => {
+          const div = document.createElement('div');
+          div.className = 'lyric-line plain-line';
+          div.textContent = txt;
+          box.appendChild(div);
+        });
+      } else {
+        box.innerHTML = '<div class="lyrics-status">Lyrics not available for this track yet.</div>';
+      }
+    }
+    ly.activeIdx = -1;
+  }
+
+  if (!ly.synced || !ly.lines.length) return;
+  let nextIdx = -1;
+  const t = currentTimeSec + 0.18;
+  for (let i = 0; i < ly.lines.length; i++) {
+    if (ly.lines[i].time <= t) nextIdx = i;
+    else break;
+  }
+  if (nextIdx === ly.activeIdx) return;
+  ly.activeIdx = nextIdx;
+
+  for (const box of containers) {
+    const els = box.querySelectorAll('.lyric-line');
+    els.forEach((el, idx) => {
+      el.classList.toggle('active', idx === nextIdx);
+      el.classList.toggle('past', nextIdx >= 0 && idx < nextIdx);
+    });
+    const activeEl = nextIdx >= 0 ? els[nextIdx] : null;
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+}
+
+function toggleLyricsOverlay() {
+  if (!state.lastSnapshot?.activeTrack) {
+    showToast('Play a song first to view lyrics.');
+    return;
+  }
+  state.lyrics.open = !state.lyrics.open;
+  if (state.lyrics.open) {
+    ensureLyricsLoaded(state.lastSnapshot.activeTrack);
+  }
+  const activeDeck = state.lastSnapshot.activeDeckId === 'B' ? state.lastSnapshot.deckB : state.lastSnapshot.deckA;
+  renderLyricsViews(activeDeck?.time || 0);
+}
+
 function renderDeckSnapshot(snap) {
   const { activeDeckId, isTransitioning, deckA, deckB, activeTrack, secondsToMix } = snap;
   const activeDeck = activeDeckId === 'A' ? deckA : deckB;
   const standbyDeck = activeDeckId === 'A' ? deckB : deckA;
+
+  document.body.classList.toggle('no-active-track', !activeTrack);
+  if (!activeTrack && document.body.classList.contains('mob-player-open')) {
+    document.body.classList.remove('mob-player-open');
+  }
 
   const npArt = $('npArtBox');
   const npFallback = $('npArtFallback');
@@ -1540,6 +1768,15 @@ function renderDeckSnapshot(snap) {
       $('mfpScrubFill').style.width = `${pct.toFixed(2)}%`;
     }
     renderMfpMoreList(activeTrack);
+  }
+  if (state.lyrics.open && activeTrack) {
+    if (state.lyrics.trackKey !== getLyricsTrackKey(activeTrack)) {
+      ensureLyricsLoaded(activeTrack);
+    }
+    renderLyricsViews(activeDeck.time || 0);
+  } else if (!activeTrack && state.lyrics.open) {
+    state.lyrics.open = false;
+    renderLyricsViews(0);
   }
   syncMediaSession(activeTrack, isPlaying, activeDeck.time, dur);
 }
@@ -1825,9 +2062,17 @@ function bindEvents() {
   };
   $('menuSettingsBtn').onclick = () => {
     closeDropdown();
-    if (state.currentUser?.role === 'owner') loadOwnerAccounts();
     $('customizerModal').showModal();
   };
+  const openOwnerDashboard = () => {
+    closeDropdown();
+    if (state.currentUser?.role !== 'owner') return;
+    if (window.innerWidth <= 820) setMobileTab('home');
+    setCenterView('owner');
+  };
+  $('topbarOwnerBtn') && ($('topbarOwnerBtn').onclick = openOwnerDashboard);
+  $('menuOwnerPanelBtn') && ($('menuOwnerPanelBtn').onclick = openOwnerDashboard);
+  $('ownerBackHomeBtn') && ($('ownerBackHomeBtn').onclick = () => setCenterView('home'));
   $('menuSignOutBtn').onclick = () => {
     closeDropdown();
     handleSignOut(false);
@@ -2147,6 +2392,13 @@ function bindEvents() {
   $('mfpNextBtn').onclick = handleHardSkip;
   $('mfpMixBtn').onclick = handleMixSkip;
   $('mfpModeBtn').onclick = () => $('playFullCurrentBtn').click();
+  $('mfpLyricsBtn') && ($('mfpLyricsBtn').onclick = toggleLyricsOverlay);
+  $('deskLyricsBtn') && ($('deskLyricsBtn').onclick = toggleLyricsOverlay);
+  [$('mfpLyricsOverlay'), $('deskLyricsOverlay')].forEach((ov) => {
+    if (!ov) return;
+    ov.addEventListener('pointerdown', (e) => e.stopPropagation());
+    ov.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+  });
   if ($('mfpUpNextToggleBtn')) {
     $('mfpUpNextToggleBtn').onclick = () => $('mfpMoreCard')?.classList.toggle('expanded');
   }
@@ -2266,6 +2518,22 @@ function bindEvents() {
   });
   document.querySelectorAll('.sleep-preset-btn').forEach((btn) => {
     btn.onclick = () => setSleepPreset(btn.dataset.minutes);
+  });
+  const applyCustomSleep = () => {
+    const val = parseInt($('customSleepMinutesInput')?.value || '', 10);
+    if (!Number.isFinite(val) || val < 1 || val > 480) {
+      showToast('Enter minutes between 1 and 480.');
+      return;
+    }
+    setSleepPreset(val);
+    if ($('customSleepMinutesInput')) $('customSleepMinutesInput').value = '';
+  };
+  $('setCustomSleepBtn') && ($('setCustomSleepBtn').onclick = applyCustomSleep);
+  $('customSleepMinutesInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyCustomSleep();
+    }
   });
 
   $('newCrateBtn').onclick = () => openCreatePlaylistModal(false);
@@ -2395,7 +2663,7 @@ function renderTransferSongsList() {
 
 function openTransferModal() {
   if (state.transfer.importing) return;
-  state.transfer = { songs: [], platform: '', importing: false };
+  state.transfer = { songs: [], platform: '', playlistCover: '', importing: false };
   $('transferUrlInput').value = '';
   $('transferTextInput').value = '';
   $('transferPreviewSection').hidden = true;
@@ -2437,6 +2705,7 @@ async function handleTransferParse({ url = '', text = '' }) {
     }
     state.transfer.songs = songs;
     state.transfer.platform = data.platform || 'Playlist';
+    state.transfer.playlistCover = data.playlistCover || '';
     populateTransferTargetSelect(data.playlistTitle || `${data.platform} Mix`);
     $('transferPreviewSection').hidden = false;
     renderTransferSongsList();
@@ -2465,16 +2734,26 @@ async function handleTransferStart() {
   try {
     let targetCrateId = $('transferTargetCrateSelect').value;
     let targetCrateName = '';
+    let targetCrate = null;
     if (targetCrateId === '__new__') {
       const cleanName = ($('transferPlaylistNameInput').value || 'Imported Playlist').trim();
-      const newCrate = { id: uid('crate'), name: `🎶 ${cleanName}` };
-      await saveCrate(newCrate);
-      state.crates.push(newCrate);
-      targetCrateId = newCrate.id;
-      targetCrateName = newCrate.name;
+      targetCrate = {
+        id: uid('crate'),
+        name: `🎶 ${cleanName}`,
+        cover: state.transfer.playlistCover || '',
+        trackIds: [],
+      };
+      await saveCrate(targetCrate);
+      state.crates.push(targetCrate);
+      targetCrateId = targetCrate.id;
+      targetCrateName = targetCrate.name;
     } else {
-      const found = state.crates.find((c) => c.id === targetCrateId);
-      targetCrateName = found?.name || 'Playlist';
+      targetCrate = state.crates.find((c) => c.id === targetCrateId) || null;
+      targetCrateName = targetCrate?.name || 'Playlist';
+      if (targetCrate && !targetCrate.cover && state.transfer.playlistCover) {
+        targetCrate.cover = state.transfer.playlistCover;
+        await saveCrate(targetCrate);
+      }
     }
 
     const batchSize = 6;
@@ -2482,10 +2761,12 @@ async function handleTransferStart() {
     let addedCount = 0;
     let linkedCount = 0;
     let skippedCount = 0;
+    const orderedIds = Array.isArray(targetCrate?.trackIds) ? [...targetCrate.trackIds] : [];
+    const seenOrderIds = new Set(orderedIds);
 
     for (let i = 0; i < selected.length; i += batchSize) {
       const chunk = selected.slice(i, i + batchSize);
-      $('transferProgressLabel').textContent = `Finding playable audio: ${processed} / ${selected.length}...`;
+      $('transferProgressLabel').textContent = `Finding HD audio: ${processed} / ${selected.length}...`;
       $('transferProgressFill').style.width = `${Math.max(6, Math.round((processed / selected.length) * 100))}%`;
 
       const res = await fetch('/api/transfer/match', {
@@ -2497,12 +2778,19 @@ async function handleTransferStart() {
       const results = res.ok ? (data.results || []) : [];
 
       for (const m of results) {
-        if (!m?.matched || !m.videoId) {
+        if (!m?.matched || (!m.videoId && !m.url)) {
           skippedCount += 1;
           continue;
         }
-        const existing = state.tracks.find((t) => t.videoId === m.videoId);
+        const existing = state.tracks.find((t) =>
+          (m.saavnId && t.saavnId === m.saavnId) ||
+          (m.url && t.url === m.url) ||
+          (m.videoId && t.videoId === m.videoId)
+        );
         if (existing) {
+          if (m.thumbnail && !existing.thumbnail) {
+            existing.thumbnail = m.thumbnail;
+          }
           const set = new Set(existing.crateIds || []);
           if (!set.has(targetCrateId)) {
             set.add(targetCrateId);
@@ -2510,24 +2798,48 @@ async function handleTransferStart() {
             await saveTrack(existing);
             linkedCount += 1;
           }
+          if (!seenOrderIds.has(existing.id)) {
+            seenOrderIds.add(existing.id);
+            orderedIds.push(existing.id);
+          }
         } else {
           const guessEnergy = /dj|remix|banger|bass|club|party/i.test(m.title || '') ? 'banger' : 'peak';
-          const track = buildYouTubeTrackObj({
-            videoId: m.videoId,
-            title: m.title,
-            artist: m.artist,
-            duration: m.duration || 190,
-            energy: guessEnergy,
-          });
+          const track = (m.sourceType === 'audio' && m.url)
+            ? buildDirectAudioTrackObj({
+                saavnId: m.saavnId || '',
+                url: m.url,
+                title: m.title,
+                artist: m.artist,
+                duration: m.duration || 190,
+                energy: guessEnergy,
+                thumbnail: m.thumbnail || '',
+              })
+            : buildYouTubeTrackObj({
+                videoId: m.videoId,
+                title: m.title,
+                artist: m.artist,
+                duration: m.duration || 190,
+                energy: guessEnergy,
+                thumbnail: m.thumbnail || '',
+              });
           track.crateIds = [targetCrateId];
           await saveTrack(track);
-          state.tracks.unshift(track);
+          state.tracks.push(track);
+          if (!seenOrderIds.has(track.id)) {
+            seenOrderIds.add(track.id);
+            orderedIds.push(track.id);
+          }
           addedCount += 1;
         }
       }
 
       processed += chunk.length;
       $('transferProgressFill').style.width = `${Math.round((processed / selected.length) * 100)}%`;
+    }
+
+    if (targetCrate) {
+      targetCrate.trackIds = orderedIds;
+      await saveCrate(targetCrate);
     }
 
     $('transferProgressLabel').textContent = `Done! Transferred ${addedCount + linkedCount} songs.`;
@@ -2825,6 +3137,8 @@ function updateAuthScreenModeUI() {
 function showAuthScreen(errorMsg = '') {
   $('authScreen').hidden = false;
   $('appShell').hidden = true;
+  if ($('topbarOwnerBtn')) $('topbarOwnerBtn').hidden = true;
+  if ($('menuOwnerPanelBtn')) $('menuOwnerPanelBtn').hidden = true;
   updateAuthScreenModeUI();
   if (errorMsg) {
     $('authErrorMsg').textContent = errorMsg;
@@ -2832,6 +3146,7 @@ function showAuthScreen(errorMsg = '') {
   } else {
     $('authErrorMsg').hidden = true;
   }
+  hideStartupSplash();
 }
 
 function formatLastOnline(ts) {
@@ -2957,7 +3272,8 @@ async function enterAppForUser(user, meta = {}) {
 
   const isOwner = user.role === 'owner';
   $('accountUsernameLabel').textContent = isOwner ? 'Owner' : `@${user.username}`;
-  $('ownerControlsSection').hidden = !isOwner;
+  if ($('topbarOwnerBtn')) $('topbarOwnerBtn').hidden = !isOwner;
+  if ($('menuOwnerPanelBtn')) $('menuOwnerPanelBtn').hidden = !isOwner;
   if (isOwner) {
     $('ownerOnlyToggle').checked = Boolean(state.ownerOnly);
     if (state.ownerKey) $('ownerKeyInput').value = state.ownerKey;
@@ -2973,6 +3289,8 @@ async function enterAppForUser(user, meta = {}) {
 
   $('authScreen').hidden = true;
   $('appShell').hidden = false;
+  setCenterView('home');
+  hideStartupSplash();
 
   state.settings = await getSettings();
   state.crates = await getAllCrates();
@@ -3109,7 +3427,7 @@ function bindAuthEvents() {
 }
 
 async function init() {
-  setTimeout(() => $('appSplashIntro')?.remove(), 1250);
+  setTimeout(hideStartupSplash, 2800);
   bindAuthEvents();
   bindEvents();
 
