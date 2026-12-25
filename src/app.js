@@ -70,7 +70,7 @@ const state = {
   },
 };
 
-let splashMinReadyAt = Date.now() + 720;
+let splashMinReadyAt = Date.now() + 450;
 let splashHidden = false;
 function hideStartupSplash() {
   if (splashHidden) return;
@@ -88,6 +88,62 @@ function hideStartupSplash() {
 }
 
 const $ = (id) => document.getElementById(id);
+
+function skelSearchRowsHtml(count = 5) {
+  const widths = [
+    ['68%', '42%'],
+    ['54%', '36%'],
+    ['76%', '48%'],
+    ['60%', '38%'],
+    ['72%', '44%'],
+  ];
+  return Array.from({ length: count }, (_, i) => {
+    const [w1, w2] = widths[i % widths.length];
+    return `<div class="skel-search-row" aria-hidden="true"><div class="skel skel-thumb"></div><div class="skel-lines"><div class="skel skel-line-md" style="width:${w1};"></div><div class="skel skel-line-sm" style="width:${w2};"></div></div><div class="skel skel-pill"></div></div>`;
+  }).join('');
+}
+
+function skelLyricsHtml() {
+  const widths = ['74%', '52%', '86%', '64%', '78%', '46%', '68%'];
+  return widths
+    .map((w) => `<div class="skel skel-lyric-line" style="width:${w};" aria-hidden="true"></div>`)
+    .join('');
+}
+
+function skelOwnerRowsHtml(count = 4) {
+  const widths = ['58%', '46%', '64%', '52%'];
+  return Array.from({ length: count }, (_, i) => {
+    return `<div class="skel-owner-row" aria-hidden="true"><div class="skel-lines"><div class="skel skel-line-md" style="width:${widths[i % widths.length]};"></div><div class="skel skel-line-sm" style="width:42%;"></div></div><div class="skel skel-pill"></div></div>`;
+  }).join('');
+}
+
+function renderHomeAndLibrarySkeletons() {
+  if ($('homeQuickGrid')) {
+    $('homeQuickGrid').innerHTML = Array.from({ length: 6 }, (_, i) => {
+      const w = i % 2 === 0 ? '68%' : '56%';
+      return `<div class="skel-quick-card" aria-hidden="true"><div class="skel skel-quick-thumb"></div><div class="skel skel-line-md" style="width:${w};"></div></div>`;
+    }).join('');
+  }
+  if ($('homeDailyMixGrid')) {
+    $('homeDailyMixGrid').innerHTML = Array.from({ length: 4 }, () => (
+      '<div class="skel-mix-card" aria-hidden="true"><div class="skel skel-mix-cover"></div><div class="skel skel-line-md" style="width:72%;"></div><div class="skel skel-line-sm" style="width:48%;"></div></div>'
+    )).join('');
+  }
+  if ($('homeJumpGrid')) {
+    $('homeJumpGrid').innerHTML = Array.from({ length: 4 }, () => (
+      '<div class="skel-mix-card" aria-hidden="true"><div class="skel skel-mix-cover"></div><div class="skel skel-line-md" style="width:66%;"></div><div class="skel skel-line-sm" style="width:44%;"></div></div>'
+    )).join('');
+  }
+  if ($('cratesList')) {
+    $('cratesList').innerHTML = Array.from({ length: 5 }, (_, i) => {
+      const w = i % 2 === 0 ? '70%' : '58%';
+      return `<div class="skel-crate-card" aria-hidden="true"><div class="skel skel-crate-cover"></div><div class="skel skel-line-md" style="width:${w}; align-self:end;"></div><div class="skel skel-line-sm" style="width:45%;"></div></div>`;
+    }).join('');
+  }
+  if ($('trackListContainer')) {
+    $('trackListContainer').innerHTML = skelSearchRowsHtml(6);
+  }
+}
 
 const blockedRecoveryIds = new Set();
 const presetById = new Map(ALL_PRESET_TRACKS.map((p) => [p.id, p]));
@@ -403,6 +459,10 @@ async function runLiveTypeaheadSuggest(query, { inlineMode = false } = {}) {
     renderTypeaheadChips(chipsEl, [], () => {});
     return;
   }
+  if (chipsEl && q.length >= 2 && chipsEl.hidden) {
+    chipsEl.innerHTML = '<div class="skel skel-chip" aria-hidden="true"></div><div class="skel skel-chip" aria-hidden="true"></div><div class="skel skel-chip" aria-hidden="true"></div>';
+    chipsEl.hidden = false;
+  }
   if (activeSuggestAbort) activeSuggestAbort.abort();
   activeSuggestAbort = new AbortController();
   const source = state.settings.streamSource || 'jiosaavn';
@@ -470,14 +530,20 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
     renderSongResultRows(list, localHits, () => {
       if (!inlineMode) $('searchResultsDrawer').hidden = true;
     });
+    const skelWrap = document.createElement('div');
+    skelWrap.className = 'skel-list-col skel-search-more';
+    skelWrap.style.marginTop = '6px';
+    skelWrap.innerHTML = skelSearchRowsHtml(3);
+    list.appendChild(skelWrap);
   } else {
-    list.innerHTML = '<div class="empty-state" style="padding:12px">Searching songs...</div>';
+    list.innerHTML = skelSearchRowsHtml(5);
   }
 
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`, { headers: authHeaders(), signal });
     const data = await res.json();
     const items = data.items || [];
+    list.querySelectorAll('.skel-search-more').forEach((n) => n.remove());
     label.textContent = items.length ? `Results for "${q}"` : (localHits.length ? `Library matches for "${q}"` : `No songs found for "${q}"`);
     if (items.length || !localHits.length) {
       renderSongResultRows(list, items, () => {
@@ -486,6 +552,7 @@ async function runOnlineSongSearch(query, { inlineMode = false } = {}) {
     }
   } catch (err) {
     if (err.name === 'AbortError') return;
+    list.querySelectorAll('.skel-search-more').forEach((n) => n.remove());
     if (!localHits.length) {
       label.textContent = 'Search error';
       list.innerHTML = `<div class="empty-state" style="padding:12px">${escapeHtml(err.message)}</div>`;
@@ -1586,7 +1653,7 @@ function renderLyricsViews(currentTimeSec = 0) {
     for (const box of containers) {
       box.innerHTML = '';
       if (ly.loading) {
-        box.innerHTML = '<div class="lyrics-status">Loading high-quality lyrics...</div>';
+        box.innerHTML = skelLyricsHtml();
       } else if (ly.synced && ly.lines.length) {
         ly.lines.forEach((ln, idx) => {
           const btn = document.createElement('button');
@@ -2667,6 +2734,7 @@ function openTransferModal() {
   $('transferUrlInput').value = '';
   $('transferTextInput').value = '';
   $('transferPreviewSection').hidden = true;
+  if ($('transferLoadingSkeleton')) $('transferLoadingSkeleton').hidden = true;
   $('transferProgressWrap').hidden = true;
   $('transferProgressFill').style.width = '0%';
   setTransferStatus('');
@@ -2680,6 +2748,8 @@ function openTransferModal() {
 async function handleTransferParse({ url = '', text = '' }) {
   if (state.transfer.importing) return;
   setTransferStatus('');
+  $('transferPreviewSection').hidden = true;
+  if ($('transferLoadingSkeleton')) $('transferLoadingSkeleton').hidden = false;
   $('transferFetchUrlBtn').disabled = true;
   $('transferParseTextBtn').disabled = true;
   const origLinkLabel = $('transferFetchUrlBtn').textContent;
@@ -2712,6 +2782,7 @@ async function handleTransferParse({ url = '', text = '' }) {
   } catch (err) {
     setTransferStatus(err.message || 'Failed to load playlist.');
   } finally {
+    if ($('transferLoadingSkeleton')) $('transferLoadingSkeleton').hidden = true;
     $('transferFetchUrlBtn').disabled = false;
     $('transferParseTextBtn').disabled = false;
     $('transferFetchUrlBtn').textContent = origLinkLabel;
@@ -3164,6 +3235,11 @@ function formatLastOnline(ts) {
 
 async function loadOwnerAccounts(showToastOnRefresh = false) {
   if (state.currentUser?.role !== 'owner') return;
+  const listEl = $('ownerAccountsList');
+  if (listEl && (!listEl.children.length || showToastOnRefresh)) {
+    listEl.innerHTML = skelOwnerRowsHtml(4);
+    $('ownerAccountsBreakdown').textContent = 'Syncing Website & Android APK accounts...';
+  }
   try {
     const res = await fetch('/api/accounts', { headers: authHeaders() });
     if (!res.ok) return;
@@ -3176,7 +3252,6 @@ async function loadOwnerAccounts(showToastOnRefresh = false) {
     $('ownerTotalAccountsBadge').textContent = `${total} Total`;
     $('ownerAccountsBreakdown').textContent = `Website: ${webCount} • Android APK: ${apkCount}`;
 
-    const listEl = $('ownerAccountsList');
     listEl.innerHTML = '';
     if (!accounts.length) {
       const empty = document.createElement('div');
@@ -3290,12 +3365,20 @@ async function enterAppForUser(user, meta = {}) {
   $('authScreen').hidden = true;
   $('appShell').hidden = false;
   setCenterView('home');
+  renderAccountProfileUI();
+  renderHomeAndLibrarySkeletons();
   hideStartupSplash();
 
   state.settings = await getSettings();
   state.crates = await getAllCrates();
   state.tracks = await getAllTracks();
   state.tracks.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+
+  if (state.tracks.length > 0 && state.crates.length > 0) {
+    state.settings.playMode = 'full';
+    state.settings.fullAutoContinue = true;
+    renderAll();
+  }
 
   const sameUser = !prevUser || prevUser === user.username;
   const localMutationAt = Number(await getMeta('localMutationAt')) || 0;
