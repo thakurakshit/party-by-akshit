@@ -2650,7 +2650,128 @@ function bindEvents() {
     showToast(`Created playlist "${crate.name}"`);
   };
 
-  // =========================================================
+// Add Music & Playlist Transfer Modals
+  $('openAddMusicBtn').onclick = () => {
+    $('profileMenuWrap')?.classList.remove('open');
+    $('addMusicModal').showModal();
+  };
+  $('openTransferBtn').onclick = openTransferModal;
+  $('addModalTransferBtn').onclick = () => { $('addMusicModal').close(); openTransferModal(); };
+  $('transferTabLink').onclick = () => switchTransferTab('link');
+  $('transferTabText').onclick = () => switchTransferTab('text');
+  $('transferLinkForm').onsubmit = (e) => {
+    e.preventDefault();
+    handleTransferParse({ url: $('transferUrlInput').value.trim() });
+  };
+  $('transferParseTextBtn').onclick = () => {
+    handleTransferParse({ text: $('transferTextInput').value });
+  };
+  $('transferPickFileBtn').onclick = () => $('transferFileInput').click();
+  $('transferFileInput').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    $('transferTextInput').value = text;
+    e.target.value = '';
+    handleTransferParse({ text });
+  };
+  $('transferTargetCrateSelect').onchange = () => {
+    $('transferNewNameWrap').hidden = $('transferTargetCrateSelect').value !== '__new__';
+  };
+  $('transferToggleAllBtn').onclick = () => {
+    const allSelected = state.transfer.songs.every((s) => s.selected);
+    state.transfer.songs.forEach((s) => { s.selected = !allSelected; });
+    renderTransferSongsList();
+  };
+  $('transferStartBtn').onclick = handleTransferStart;
+  $('modalPickFilesBtn').onclick = () => { $('addMusicModal').close(); $('fileInput').click(); };
+  $('fileInput').onchange = (e) => { ingestFiles(e.target.files); e.target.value = ''; };
+  $('addUrlForm').onsubmit = handleAddUrlSubmit;
+  $('restoreDemosBtn').onclick = async () => {
+    await seedPresets(true);
+    $('addMusicModal').close();
+    renderAll();
+    showToast('Starter songs restored!');
+  };
+
+  // Track Editor Modal
+  $('editHookStartRange').oninput = (e) => {
+    state.editHookStart = Number(e.target.value);
+    if (state.editHookEnd <= state.editHookStart + 4) {
+      state.editHookEnd = Math.min(Number($('editHookEndRange').max), state.editHookStart + 6);
+      $('editHookEndRange').value = state.editHookEnd;
+    }
+    updateEditorHookUI();
+  };
+  $('editHookEndRange').oninput = (e) => {
+    state.editHookEnd = Number(e.target.value);
+    if (state.editHookEnd <= state.editHookStart + 4) {
+      state.editHookStart = Math.max(0, state.editHookEnd - 6);
+      $('editHookStartRange').value = state.editHookStart;
+    }
+    updateEditorHookUI();
+  };
+  $('editorWaveformCanvas').onclick = (e) => {
+    const track = state.tracks.find((t) => t.id === state.editingTrackId);
+    if (!track) return;
+    const rect = $('editorWaveformCanvas').getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = Number((ratio * (track.duration || 180)).toFixed(1));
+    state.editHookStart = Math.min(sec, (track.duration || 180) - 6);
+    if (state.editHookEnd <= state.editHookStart + 5) {
+      state.editHookEnd = Math.min(track.duration || 180, state.editHookStart + 35);
+    }
+    $('editHookStartRange').value = state.editHookStart;
+    $('editHookEndRange').value = state.editHookEnd;
+    updateEditorHookUI();
+  };
+  $('previewHookBtn').onclick = async () => {
+    const track = state.tracks.find((t) => t.id === state.editingTrackId);
+    if (!track) return;
+    await startOrPlayTrack(track);
+    engine.seekActiveDeck(state.editHookStart);
+  };
+  $('saveTrackEditsBtn').onclick = saveTrackEdits;
+  $('deleteTrackBtn').onclick = async () => {
+    const id = state.editingTrackId;
+    if (!id) return;
+    await deleteTrackById(id);
+    state.tracks = state.tracks.filter((t) => t.id !== id);
+    state.manualQueueIds = state.manualQueueIds.filter((x) => x !== id);
+    pushSharedState();
+    $('trackEditorModal').close();
+    showToast('Song removed');
+    renderAll();
+  };
+
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.onclick = () => $(btn.dataset.close)?.close();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      handlePlayPause();
+    } else if (e.key.toLowerCase() === 'n' && e.shiftKey) {
+      e.preventDefault();
+      handleHardSkip();
+    } else if (e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      handleMixSkip();
+    } else if (e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      $('playFullCurrentBtn').click();
+    } else if (e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      if (state.settings.playMode === 'hook') $('modeFullBtn').click();
+      else $('modeHookBtn').click();
+    }
+  });
+}
+
+// =========================================================
 // Transfer Playlists from Other Platforms (Spotify / YT Music / Gaana)
 // =========================================================
 
@@ -2663,198 +2784,11 @@ function setTransferStatus(msg = '') {
 
 function switchTransferTab(mode) {
   const isLink = mode === 'link';
-  const isSpotify = mode === 'spotify';
-  const isText = mode === 'text';
   $('transferTabLink').classList.toggle('active', isLink);
-  $('transferTabSpotify')?.classList.toggle('active', isSpotify);
-  $('transferTabText').classList.toggle('active', isText);
+  $('transferTabText').classList.toggle('active', !isLink);
   $('transferLinkPane').hidden = !isLink;
-  if ($('transferSpotifyPane')) $('transferSpotifyPane').hidden = !isSpotify;
-  $('transferTextPane').hidden = !isText;
+  $('transferTextPane').hidden = isLink;
   setTransferStatus('');
-  if (isSpotify) {
-    loadSpotifyStatusAndPlaylists(false);
-  }
-}
-
-let spotifyPollTimer = null;
-let cachedSpotifyStatus = null;
-
-async function refreshOwnerSpotifyMeta() {
-  if (state.currentUser?.role !== 'owner') return;
-  try {
-    const res = await fetch('/api/spotify/status', { headers: authHeaders() });
-    if (!res.ok) return;
-    const data = await res.json();
-    cachedSpotifyStatus = data;
-    if ($('spotifyClientIdInput') && data.clientId) {
-      $('spotifyClientIdInput').value = data.clientId;
-    }
-    if ($('ownerSpotifyStatusPill')) {
-      $('ownerSpotifyStatusPill').textContent = data.configured ? 'Configured ✓' : 'Setup Needed';
-      $('ownerSpotifyStatusPill').classList.toggle('is-owner', Boolean(data.configured));
-    }
-  } catch (_) {}
-}
-
-async function loadSpotifyStatusAndPlaylists(forceRefresh = false) {
-  const setupBox = $('spotifySetupBox');
-  const connectBox = $('spotifyConnectBox');
-  const libBox = $('spotifyLibraryBox');
-  const listEl = $('spotifyPlaylistsList');
-  if (!setupBox || !connectBox || !libBox) return;
-
-  try {
-    const res = await fetch('/api/spotify/status', { headers: authHeaders() });
-    if (!res.ok) return;
-    const st = await res.json();
-    cachedSpotifyStatus = st;
-
-    if (!st.configured) {
-      setupBox.hidden = false;
-      connectBox.hidden = true;
-      libBox.hidden = true;
-      return;
-    }
-    if (!st.connected) {
-      setupBox.hidden = true;
-      connectBox.hidden = false;
-      libBox.hidden = true;
-      return;
-    }
-
-    setupBox.hidden = true;
-    connectBox.hidden = true;
-    libBox.hidden = false;
-    $('spotifyProfileName').textContent = `Connected: ${st.profile?.displayName || 'Spotify'}`;
-
-    if (!listEl.children.length || forceRefresh) {
-      listEl.innerHTML = skelSearchRowsHtml(4);
-      const plRes = await fetch('/api/spotify/playlists', { headers: authHeaders() });
-      const plData = await plRes.json().catch(() => ({}));
-      if (!plRes.ok) {
-        listEl.innerHTML = `<div class="empty-state" style="padding:10px;">${escapeHtml(plData.error || 'Could not load Spotify playlists.')}</div>`;
-        return;
-      }
-      const playlists = plData.playlists || [];
-      if (!playlists.length) {
-        listEl.innerHTML = '<div class="empty-state" style="padding:10px;">No Spotify playlists found in this account.</div>';
-        return;
-      }
-      listEl.innerHTML = '';
-      for (const pl of playlists) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'spotify-pl-row';
-        const coverHtml = pl.isLiked
-          ? '<div class="spotify-pl-cover" style="background:linear-gradient(135deg,#450af5,#1ed760);color:#fff;">♥</div>'
-          : (pl.cover
-              ? `<img class="spotify-pl-cover" src="${escapeHtml(pl.cover)}" alt="" loading="lazy" />`
-              : '<div class="spotify-pl-cover">🎵</div>');
-        const badgeLabel = pl.isLiked ? 'LIKED' : (pl.public ? 'PUBLIC' : 'PRIVATE');
-        btn.innerHTML = `
-          ${coverHtml}
-          <div class="spotify-pl-meta">
-            <div class="spotify-pl-name">${escapeHtml(pl.name)}</div>
-            <div class="spotify-pl-sub">${pl.trackCount || 0} songs • ${escapeHtml(pl.owner || 'Spotify')}</div>
-          </div>
-          <span class="spotify-pl-badge${pl.public ? '' : ' is-private'}">${badgeLabel}</span>
-        `;
-        btn.onclick = () => loadSpotifyPlaylistIntoTransfer(pl.id, pl.name);
-        listEl.appendChild(btn);
-      }
-    }
-  } catch (err) {
-    setTransferStatus(err.message || 'Could not check Spotify status.');
-  }
-}
-
-async function startSpotifyConnect(overrideClientId = '') {
-  setTransferStatus('');
-  const isLocalNative = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
-  const popup = !isLocalNative && window.innerWidth > 820
-    ? window.open('about:blank', 'spotifyAuth', 'width=480,height=680')
-    : null;
-  try {
-    const res = await fetch('/api/spotify/auth-url', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(overrideClientId ? { clientId: overrideClientId } : {}),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.authUrl) {
-      popup?.close();
-      setTransferStatus(data.error || 'Could not start Spotify connection.');
-      return;
-    }
-    if (popup && !popup.closed) {
-      popup.location.href = data.authUrl;
-    } else if (isLocalNative) {
-      window.open(data.authUrl, '_blank');
-    } else {
-      window.location.href = data.authUrl;
-      return;
-    }
-
-    showToast('Finish Spotify sign-in in the opened window...');
-    if (spotifyPollTimer) clearInterval(spotifyPollTimer);
-    let ticks = 0;
-    spotifyPollTimer = setInterval(async () => {
-      ticks++;
-      if (ticks > 80 || (!$('transferMusicModal')?.open && ticks > 12)) {
-        clearInterval(spotifyPollTimer);
-        spotifyPollTimer = null;
-        return;
-      }
-      try {
-        const sRes = await fetch('/api/spotify/status', { headers: authHeaders() });
-        const sData = await sRes.json();
-        if (sRes.ok && sData.connected) {
-          clearInterval(spotifyPollTimer);
-          spotifyPollTimer = null;
-          showToast(`Spotify connected (${sData.profile?.displayName || 'Ready'})!`);
-          loadSpotifyStatusAndPlaylists(true);
-        }
-      } catch (_) {}
-    }, 1500);
-  } catch (err) {
-    popup?.close();
-    setTransferStatus(err.message || 'Spotify connect failed.');
-  }
-}
-
-async function loadSpotifyPlaylistIntoTransfer(playlistId, label = '') {
-  if (state.transfer.importing) return;
-  setTransferStatus('');
-  $('transferPreviewSection').hidden = true;
-  if ($('transferLoadingSkeleton')) $('transferLoadingSkeleton').hidden = false;
-  try {
-    const res = await fetch('/api/spotify/playlist-tracks', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ playlistId }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setTransferStatus(data.error || 'Could not load tracks from Spotify.');
-      return;
-    }
-    const songs = (data.songs || []).map((s) => ({ ...s, selected: true }));
-    if (!songs.length) {
-      setTransferStatus(`"${label || 'Playlist'}" has 0 tracks.`);
-      return;
-    }
-    state.transfer.songs = songs;
-    state.transfer.platform = data.platform || 'Spotify Account';
-    state.transfer.playlistCover = data.playlistCover || '';
-    populateTransferTargetSelect(data.playlistTitle || label || 'Spotify Mix');
-    $('transferPreviewSection').hidden = false;
-    renderTransferSongsList();
-  } catch (err) {
-    setTransferStatus(err.message || 'Failed to read Spotify playlist.');
-  } finally {
-    if ($('transferLoadingSkeleton')) $('transferLoadingSkeleton').hidden = true;
-  }
 }
 
 function populateTransferTargetSelect(suggestedName = '') {
@@ -3117,181 +3051,6 @@ async function handleTransferStart() {
   }
 }
 
-// Add Music & Playlist Transfer Modals
-  $('openAddMusicBtn').onclick = () => {
-    $('profileMenuWrap')?.classList.remove('open');
-    $('addMusicModal').showModal();
-  };
-  $('openTransferBtn').onclick = openTransferModal;
-  $('addModalTransferBtn').onclick = () => { $('addMusicModal').close(); openTransferModal(); };
-  $('transferTabLink').onclick = () => switchTransferTab('link');
-  $('transferTabSpotify') && ($('transferTabSpotify').onclick = () => switchTransferTab('spotify'));
-  $('transferTabText').onclick = () => switchTransferTab('text');
-  $('spotifyConnectBtn') && ($('spotifyConnectBtn').onclick = () => startSpotifyConnect());
-  $('spotifyRefreshPlBtn') && ($('spotifyRefreshPlBtn').onclick = () => loadSpotifyStatusAndPlaylists(true));
-  $('spotifyDisconnectBtn') && ($('spotifyDisconnectBtn').onclick = async () => {
-    try {
-      await fetch('/api/spotify/disconnect', { method: 'POST', headers: authHeaders() });
-      if ($('spotifyPlaylistsList')) $('spotifyPlaylistsList').innerHTML = '';
-      showToast('Spotify disconnected');
-      loadSpotifyStatusAndPlaylists(false);
-    } catch (_) {}
-  });
-  $('spotifyQuickSaveBtn') && ($('spotifyQuickSaveBtn').onclick = async () => {
-    const cid = $('spotifyQuickCidInput')?.value.trim() || '';
-    if (!cid) { showToast('Paste your Spotify Client ID first.'); return; }
-    try {
-      const res = await fetch('/api/spotify/config', {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ clientId: cid }),
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Invalid Client ID'); return; }
-      refreshOwnerSpotifyMeta();
-      await startSpotifyConnect(cid);
-    } catch (_) {
-      showToast('Could not save Spotify Client ID.');
-    }
-  });
-  $('saveSpotifyClientIdBtn') && ($('saveSpotifyClientIdBtn').onclick = async () => {
-    const cid = $('spotifyClientIdInput')?.value.trim() || '';
-    try {
-      const res = await fetch('/api/spotify/config', {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ clientId: cid }),
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Invalid Client ID'); return; }
-      refreshOwnerSpotifyMeta();
-      showToast('Saved Spotify Client ID!');
-    } catch (_) {
-      showToast('Network error saving Client ID.');
-    }
-  });
-  window.addEventListener('message', (ev) => {
-    if (ev?.data?.type === 'spotify-connected') {
-      if (spotifyPollTimer) { clearInterval(spotifyPollTimer); spotifyPollTimer = null; }
-      if (ev.data.ok) {
-        showToast(ev.data.message || 'Spotify connected!');
-        loadSpotifyStatusAndPlaylists(true);
-      } else {
-        setTransferStatus(ev.data.message || 'Spotify login failed.');
-      }
-    }
-  });
-  $('transferLinkForm').onsubmit = (e) => {
-    e.preventDefault();
-    handleTransferParse({ url: $('transferUrlInput').value.trim() });
-  };
-  $('transferParseTextBtn').onclick = () => {
-    handleTransferParse({ text: $('transferTextInput').value });
-  };
-  $('transferPickFileBtn').onclick = () => $('transferFileInput').click();
-  $('transferFileInput').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    $('transferTextInput').value = text;
-    e.target.value = '';
-    handleTransferParse({ text });
-  };
-  $('transferTargetCrateSelect').onchange = () => {
-    $('transferNewNameWrap').hidden = $('transferTargetCrateSelect').value !== '__new__';
-  };
-  $('transferToggleAllBtn').onclick = () => {
-    const allSelected = state.transfer.songs.every((s) => s.selected);
-    state.transfer.songs.forEach((s) => { s.selected = !allSelected; });
-    renderTransferSongsList();
-  };
-  $('transferStartBtn').onclick = handleTransferStart;
-  $('modalPickFilesBtn').onclick = () => { $('addMusicModal').close(); $('fileInput').click(); };
-  $('fileInput').onchange = (e) => { ingestFiles(e.target.files); e.target.value = ''; };
-  $('addUrlForm').onsubmit = handleAddUrlSubmit;
-  $('restoreDemosBtn').onclick = async () => {
-    await seedPresets(true);
-    $('addMusicModal').close();
-    renderAll();
-    showToast('Starter songs restored!');
-  };
-
-  // Track Editor Modal
-  $('editHookStartRange').oninput = (e) => {
-    state.editHookStart = Number(e.target.value);
-    if (state.editHookEnd <= state.editHookStart + 4) {
-      state.editHookEnd = Math.min(Number($('editHookEndRange').max), state.editHookStart + 6);
-      $('editHookEndRange').value = state.editHookEnd;
-    }
-    updateEditorHookUI();
-  };
-  $('editHookEndRange').oninput = (e) => {
-    state.editHookEnd = Number(e.target.value);
-    if (state.editHookEnd <= state.editHookStart + 4) {
-      state.editHookStart = Math.max(0, state.editHookEnd - 6);
-      $('editHookStartRange').value = state.editHookStart;
-    }
-    updateEditorHookUI();
-  };
-  $('editorWaveformCanvas').onclick = (e) => {
-    const track = state.tracks.find((t) => t.id === state.editingTrackId);
-    if (!track) return;
-    const rect = $('editorWaveformCanvas').getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const sec = Number((ratio * (track.duration || 180)).toFixed(1));
-    state.editHookStart = Math.min(sec, (track.duration || 180) - 6);
-    if (state.editHookEnd <= state.editHookStart + 5) {
-      state.editHookEnd = Math.min(track.duration || 180, state.editHookStart + 35);
-    }
-    $('editHookStartRange').value = state.editHookStart;
-    $('editHookEndRange').value = state.editHookEnd;
-    updateEditorHookUI();
-  };
-  $('previewHookBtn').onclick = async () => {
-    const track = state.tracks.find((t) => t.id === state.editingTrackId);
-    if (!track) return;
-    await startOrPlayTrack(track);
-    engine.seekActiveDeck(state.editHookStart);
-  };
-  $('saveTrackEditsBtn').onclick = saveTrackEdits;
-  $('deleteTrackBtn').onclick = async () => {
-    const id = state.editingTrackId;
-    if (!id) return;
-    await deleteTrackById(id);
-    state.tracks = state.tracks.filter((t) => t.id !== id);
-    state.manualQueueIds = state.manualQueueIds.filter((x) => x !== id);
-    pushSharedState();
-    $('trackEditorModal').close();
-    showToast('Song removed');
-    renderAll();
-  };
-
-  document.querySelectorAll('[data-close]').forEach((btn) => {
-    btn.onclick = () => $(btn.dataset.close)?.close();
-  });
-
-  window.addEventListener('keydown', (e) => {
-    const tag = e.target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.code === 'Space') {
-      e.preventDefault();
-      handlePlayPause();
-    } else if (e.key.toLowerCase() === 'n' && e.shiftKey) {
-      e.preventDefault();
-      handleHardSkip();
-    } else if (e.key.toLowerCase() === 'n') {
-      e.preventDefault();
-      handleMixSkip();
-    } else if (e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      $('playFullCurrentBtn').click();
-    } else if (e.key.toLowerCase() === 'h') {
-      e.preventDefault();
-      if (state.settings.playMode === 'hook') $('modeFullBtn').click();
-      else $('modeHookBtn').click();
-    }
-  });
-}
 
 function authHeaders(extra = {}) {
   const headers = { ...extra };
@@ -3595,7 +3354,6 @@ async function enterAppForUser(user, meta = {}) {
     $('ownerOnlyToggle').checked = Boolean(state.ownerOnly);
     if (state.ownerKey) $('ownerKeyInput').value = state.ownerKey;
     loadOwnerAccounts();
-    refreshOwnerSpotifyMeta();
     $('deleteMyAccountBtn').disabled = true;
     $('deleteAccountHint').textContent = 'Owner account stays active to manage Website & APK accounts.';
   } else {
@@ -3662,19 +3420,6 @@ async function enterAppForUser(user, meta = {}) {
   renderAccountProfileUI();
   clubViz.start();
   setTimeout(() => engine.warmUpYouTube(), 500);
-
-  const curParams = new URLSearchParams(window.location.search);
-  const spState = curParams.get('spotify');
-  if (spState) {
-    curParams.delete('spotify');
-    const cleanSearch = curParams.toString();
-    window.history.replaceState({}, '', cleanSearch ? `/?${cleanSearch}` : '/');
-    if (spState === 'connected') {
-      openTransferModal();
-      switchTransferTab('spotify');
-      showToast('Spotify connected! Tap any playlist to transfer.');
-    }
-  }
 
   if (state.syncTimerId) clearInterval(state.syncTimerId);
   state.syncTimerId = setInterval(() => {
