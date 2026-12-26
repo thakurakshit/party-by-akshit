@@ -2948,7 +2948,7 @@ async function handleTransferStart() {
       }
     }
 
-    const batchSize = 6;
+    const batchSize = 10;
     let processed = 0;
     let addedCount = 0;
     let linkedCount = 0;
