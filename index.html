@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://i.scdn.co" crossorigin />
   <link rel="preconnect" href="https://image-cdn-ak.spotifycdn.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=46" />
+  <link rel="stylesheet" href="./styles.css?v=47" />
 </head>
 <body data-theme="cyber-neon" class="no-active-track">
   <!-- Animated Startup Brand Intro (Solid opaque until session resolves so Auth never flashes behind it) -->
@@ -203,24 +203,60 @@
         </div>
       </div>
 
-      <!-- Opened Playlist Detail View -->
+      <!-- Opened Playlist Detail View (Spotify Style) -->
       <div id="playlistDetailView" class="playlist-detail-view" hidden>
-        <div class="opened-playlist-bar">
-          <div class="opened-playlist-left">
+        <div class="sp-pl-hero-card">
+          <div class="sp-pl-top-nav">
             <button type="button" class="sp-back-home-btn" id="backToHomeBtn" title="Back to Home">← Home</button>
-            <div class="opened-playlist-cover" id="openedPlaylistCover">🎵</div>
-            <div class="opened-playlist-meta">
-              <span class="playlist-type-label">PLAYLIST</span>
-              <strong id="openedPlaylistTitle">🔥 Haryanvi</strong>
+            <button class="link-btn danger-link" id="deleteActivePlaylistBtn" hidden>Delete playlist</button>
+          </div>
+          <div class="sp-pl-hero">
+            <div class="opened-playlist-cover sp-pl-hero-cover" id="openedPlaylistCover">🎵</div>
+            <div class="opened-playlist-meta sp-pl-hero-meta">
+              <span class="playlist-type-label" id="playlistTypeLabel">Public Playlist</span>
+              <h2 class="sp-pl-hero-title" id="openedPlaylistTitle">🔥 Haryanvi</h2>
               <span class="opened-playlist-desc" id="openedPlaylistDesc" hidden></span>
-              <span class="playlist-song-count" id="libCount">0 songs</span>
+              <div class="sp-pl-creator-line">
+                <span class="sp-pl-owner-avatar" id="plOwnerAvatar">A</span>
+                <strong class="sp-pl-owner-name" id="plOwnerName">Akshit</strong>
+                <span class="sp-pl-meta-dot">•</span>
+                <span class="playlist-song-count" id="libCount">0 songs</span>
+              </div>
             </div>
           </div>
-          <div class="opened-playlist-actions">
-            <button type="button" class="btn btn-ghost btn-sm pl-customize-btn" id="customizePlaylistBtn" title="Edit name, cover, description &amp; song order">✎ Customize</button>
-            <button type="button" class="sp-green-play-btn" id="playActivePlaylistBtn" title="Play Playlist">▶</button>
-            <button class="link-btn danger-link" id="deleteActivePlaylistBtn" hidden>Delete</button>
+
+          <div class="sp-pl-controls-bar">
+            <div class="sp-pl-controls-left">
+              <button type="button" class="sp-green-play-btn sp-pl-big-play" id="playActivePlaylistBtn" title="Play Playlist">▶</button>
+              <div class="sp-pl-mini-preview" id="plMiniPreviewThumb" hidden></div>
+              <button type="button" class="sp-pl-icon-btn" id="plShuffleBtn" title="Shuffle">🔀</button>
+            </div>
+            <div class="sp-pl-controls-right">
+              <div class="sp-pl-filter-wrap">
+                <button type="button" class="sp-pl-icon-btn" id="plFilterToggleBtn" title="Search in playlist">🔍</button>
+                <input type="search" id="plFilterInput" class="sp-pl-filter-input" placeholder="Find in playlist..." hidden />
+              </div>
+              <select id="plSortSelect" class="sp-pl-sort-select" title="Sort order">
+                <option value="custom">Custom order</option>
+                <option value="title">Title (A–Z)</option>
+                <option value="artist">Artist (A–Z)</option>
+                <option value="duration_asc">Shortest</option>
+                <option value="duration_desc">Longest</option>
+              </select>
+            </div>
           </div>
+
+          <div class="sp-pl-pill-row">
+            <button type="button" class="sp-pl-pill-btn" id="plAddSongsBtn">+ Add</button>
+            <button type="button" class="sp-pl-pill-btn" id="customizePlaylistBtn" title="Edit name, cover, description &amp; song order">✎ Name &amp; details</button>
+          </div>
+        </div>
+
+        <div class="sp-pl-table-head" id="playlistTableHeader">
+          <span class="sp-th-num">#</span>
+          <span class="sp-th-title">Title</span>
+          <span class="sp-th-dur" title="Duration">🕒</span>
+          <span class="sp-th-act" aria-hidden="true"></span>
         </div>
 
         <!-- Track List -->
@@ -1034,6 +1070,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=47"></script>
+  <script type="module" src="./src/app.js?v=48"></script>
 </body>
 </html>
