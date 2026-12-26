@@ -1457,7 +1457,7 @@ function renderTrackList() {
   const ownerDisplay = (state.currentUser?.displayName || state.currentUser?.username || 'Akshit').trim();
   if ($('plOwnerName')) $('plOwnerName').textContent = ownerDisplay;
   if ($('plOwnerAvatar')) {
-    applyAvatarVisual($('plOwnerAvatar'), state.currentUser?.avatar || '', ownerDisplay);
+    applyAvatarBox($('plOwnerAvatar'), state.currentUser?.avatar || '', ownerDisplay);
   }
   $('libCount').textContent = formatPlaylistSummary(filteredLib);
 
