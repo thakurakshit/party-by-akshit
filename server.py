@@ -1265,6 +1265,183 @@ def _spotify_track_cover(sp_uri: str) -> str:
         return ""
 
 
+_SPOTIFY_PF_LOCK = threading.Lock()
+_SPOTIFY_CLIENT_TOKEN_CACHE = {"token": "", "expiresAt": 0.0}
+_SPOTIFY_PF_HASH_CACHE = {"hash": "5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b", "ts": 0.0}
+_SPOTIFY_WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+
+def _spotify_get_client_token() -> str:
+    now = time.time()
+    with _SPOTIFY_PF_LOCK:
+        if _SPOTIFY_CLIENT_TOKEN_CACHE["token"] and now < _SPOTIFY_CLIENT_TOKEN_CACHE["expiresAt"] - 120:
+            return _SPOTIFY_CLIENT_TOKEN_CACHE["token"]
+    body = json.dumps({
+        "client_data": {
+            "client_version": "1.2.52.442.g011f21a3",
+            "client_id": "d8a5ed958d274c2e8ee717e6a4b0971d",
+            "js_sdk_data": {
+                "device_brand": "unknown",
+                "device_model": "unknown",
+                "os": "windows",
+                "os_version": "NT 10.0",
+                "device_id": "1234567890abcdef",
+                "device_type": "computer",
+            },
+        }
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://clienttoken.spotify.com/v1/clienttoken",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": _SPOTIFY_WEB_UA,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8", "ignore"))
+    gt = data.get("granted_token") or {}
+    tok = (gt.get("token") or "").strip()
+    ttl = int(gt.get("refresh_after_seconds") or gt.get("expires_after_seconds") or 3600)
+    if tok:
+        with _SPOTIFY_PF_LOCK:
+            _SPOTIFY_CLIENT_TOKEN_CACHE["token"] = tok
+            _SPOTIFY_CLIENT_TOKEN_CACHE["expiresAt"] = time.time() + ttl
+    return tok
+
+
+def _refresh_spotify_pathfinder_hash(sp_id: str) -> str:
+    try:
+        p_html = _fetch_url_text(f"https://open.spotify.com/playlist/{sp_id}", timeout=12)
+        js_urls = re.findall(r'https://open\.spotifycdn\.com/cdn/build/web-player/[^"\'\s]+\.js', p_html)
+        for ju in js_urls:
+            if "web-player." in ju or "playlist" in ju or "xpui" in ju:
+                js_txt = _fetch_url_text(ju, timeout=14)
+                m = re.search(r'"fetchPlaylist(?:Contents)?"\s*,\s*"query"\s*,\s*"([0-9a-f]{64})"', js_txt)
+                if m:
+                    with _SPOTIFY_PF_LOCK:
+                        _SPOTIFY_PF_HASH_CACHE["hash"] = m.group(1)
+                        _SPOTIFY_PF_HASH_CACHE["ts"] = time.time()
+                    return m.group(1)
+    except Exception:
+        pass
+    return _SPOTIFY_PF_HASH_CACHE["hash"]
+
+
+def _spotify_pathfinder_playlist(sp_id: str, access_token: str, max_songs: int = 1000):
+    if not access_token:
+        return None
+    ct_tok = _spotify_get_client_token()
+    if not ct_tok:
+        return None
+
+    pf_hash = _SPOTIFY_PF_HASH_CACHE["hash"]
+    pl_title = ""
+    pl_cover = ""
+    songs = []
+    offset = 0
+    total_count = None
+    page_size = 250
+    refreshed_hash = False
+
+    while len(songs) < max_songs:
+        payload = json.dumps({
+            "variables": {
+                "uri": f"spotify:playlist:{sp_id}",
+                "offset": offset,
+                "limit": min(page_size, max_songs - len(songs)),
+                "enableWatchFeedEntrypoint": False,
+            },
+            "operationName": "fetchPlaylist",
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": pf_hash}},
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api-partner.spotify.com/pathfinder/v2/query",
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "client-token": ct_tok,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": _SPOTIFY_WEB_UA,
+                "app-platform": "WebPlayer",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=14) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+        except Exception:
+            if not refreshed_hash:
+                refreshed_hash = True
+                pf_hash = _refresh_spotify_pathfinder_hash(sp_id)
+                continue
+            break
+
+        if data.get("errors") and not (data.get("data") or {}).get("playlistV2"):
+            if not refreshed_hash:
+                refreshed_hash = True
+                pf_hash = _refresh_spotify_pathfinder_hash(sp_id)
+                continue
+            break
+
+        pl = (data.get("data") or {}).get("playlistV2") or {}
+        if not pl_title and pl.get("name"):
+            pl_title = str(pl["name"]).strip()
+        if not pl_cover:
+            img_items = ((pl.get("images") or {}).get("items") or [])
+            if img_items and isinstance(img_items[0], dict):
+                srcs = img_items[0].get("sources") or []
+                if srcs and isinstance(srcs[0], dict):
+                    pl_cover = (srcs[0].get("url") or "").strip()
+
+        content = pl.get("content") or {}
+        if total_count is None and content.get("totalCount") is not None:
+            total_count = int(content.get("totalCount") or 0)
+        items = content.get("items") or []
+        if not items:
+            break
+
+        for row in items:
+            tr = ((row or {}).get("itemV2") or {}).get("data") or {}
+            if not isinstance(tr, dict):
+                continue
+            t_title = (tr.get("name") or "").strip()
+            if not t_title or tr.get("__typename") == "Episode":
+                continue
+            art_items = ((tr.get("artists") or {}).get("items") or [])
+            artists = ", ".join(
+                ((a.get("profile") or {}).get("name") or "").strip()
+                for a in art_items
+                if isinstance(a, dict) and ((a.get("profile") or {}).get("name") or "").strip()
+            )
+            dur_ms = ((tr.get("trackDuration") or {}).get("totalMilliseconds") or 0)
+            t_dur = int(dur_ms / 1000) or 190
+            cov_srcs = (((tr.get("albumOfTrack") or {}).get("coverArt") or {}).get("sources") or [])
+            cov = (cov_srcs[0].get("url") or "").strip() if (cov_srcs and isinstance(cov_srcs[0], dict)) else ""
+            songs.append({
+                "title": t_title,
+                "artist": artists.replace("\xa0", " ").strip(),
+                "duration": t_dur,
+                "thumbnail": cov or pl_cover,
+            })
+
+        offset += len(items)
+        if total_count is not None and offset >= total_count:
+            break
+
+    if not songs:
+        return None
+    return {
+        "platform": "Spotify",
+        "playlistTitle": pl_title or "Spotify Import",
+        "playlistCover": pl_cover,
+        "songs": songs[:max_songs],
+    }
+
+
 def _extract_spotify_source(url: str):
     m = re.search(r"open\.spotify\.com/(?:intl-[^/]+/)?(playlist|album|track)/([A-Za-z0-9]+)", url)
     if not m:
@@ -1276,7 +1453,9 @@ def _extract_spotify_source(url: str):
     if not nm:
         raise ValueError("Could not read Spotify playlist. Make sure the playlist is Public.")
     nd = json.loads(nm.group(1))
-    ent = (((nd.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
+    state_obj = (((nd.get("props") or {}).get("pageProps") or {}).get("state") or {})
+    ent = (state_obj.get("data") or {}).get("entity", {})
+    anon_token = (((state_obj.get("settings") or {}).get("session") or {}).get("accessToken") or "").strip()
     pl_title = (ent.get("name") or ent.get("title") or "Spotify Import").strip()
 
     cover_sources = ((ent.get("coverArt") or {}).get("sources") or [])
@@ -1286,6 +1465,19 @@ def _extract_spotify_source(url: str):
         pl_cover = (cover_sources[0].get("url") or "").strip()
     elif vi_imgs and isinstance(vi_imgs[-1], dict):
         pl_cover = (vi_imgs[-1].get("url") or "").strip()
+
+    # For Spotify public playlists (especially >100 songs like 178+), paginate Pathfinder to get ALL exact songs + covers!
+    if kind == "playlist" and anon_token:
+        try:
+            pf_res = _spotify_pathfinder_playlist(sp_id, anon_token, max_songs=1000)
+            if pf_res and pf_res.get("songs"):
+                if not pf_res.get("playlistCover") and pl_cover:
+                    pf_res["playlistCover"] = pl_cover
+                if pl_title and pf_res.get("playlistTitle") == "Spotify Import":
+                    pf_res["playlistTitle"] = pl_title
+                return pf_res
+        except Exception:
+            pass
 
     songs = []
     if kind == "track":
@@ -1298,7 +1490,7 @@ def _extract_spotify_source(url: str):
                 "thumbnail": pl_cover or _spotify_track_cover(ent.get("uri") or f"spotify:track:{sp_id}"),
             })
     else:
-        raw_tracks = (ent.get("trackList") or [])[:100]
+        raw_tracks = (ent.get("trackList") or [])[:1000]
         uris = [tr.get("uri") or "" for tr in raw_tracks]
         # Fetch exact Spotify album cover art in parallel (fast oEmbed, preserved across JioSaavn/YT streams)
         covers = [""] * len(uris)
@@ -1322,7 +1514,7 @@ def _extract_spotify_source(url: str):
         "platform": "Spotify",
         "playlistTitle": pl_title,
         "playlistCover": pl_cover,
-        "songs": songs[:100],
+        "songs": songs[:1000],
     }
 
 
@@ -1367,17 +1559,17 @@ def _extract_youtube_playlist_source(url: str):
                             seen.add(vid)
                             songs.append({"title": title, "artist": artist, "duration": 190, "videoId": vid})
                 for v in node.values():
-                    if len(songs) >= 100:
+                    if len(songs) >= 1000:
                         return
                     walk_pl(v)
             elif isinstance(node, list):
                 for item in node:
-                    if len(songs) >= 100:
+                    if len(songs) >= 1000:
                         return
                     walk_pl(item)
 
         walk_pl(data)
-        return {"platform": "YouTube Music", "playlistTitle": pl_title.strip(), "songs": songs[:100]}
+        return {"platform": "YouTube Music", "playlistTitle": pl_title.strip(), "songs": songs[:1000]}
 
     # Single YouTube / YouTube Music track link
     info = resolve_youtube_oembed(url)
@@ -1406,7 +1598,7 @@ def _extract_ldjson_playlist(page: str, platform_name: str):
             if isinstance(tracks, list) and tracks:
                 if item.get("name"):
                     pl_title = html_lib.unescape(str(item["name"])).strip()
-                for tr in tracks[:100]:
+                for tr in tracks[:1000]:
                     if not isinstance(tr, dict):
                         continue
                     t_title = html_lib.unescape(str(tr.get("name") or "")).strip()
@@ -1434,13 +1626,13 @@ def _extract_gaana_source(url: str):
             if t and t.lower() not in seen:
                 seen.add(t.lower())
                 songs.append({"title": t, "artist": "", "duration": 190})
-    return {"platform": "Gaana", "playlistTitle": pl_title, "songs": songs[:100]}
+    return {"platform": "Gaana", "playlistTitle": pl_title, "songs": songs[:1000]}
 
 
 def _extract_apple_music_source(url: str):
     page = _fetch_url_text(url, timeout=14)
     pl_title, songs = _extract_ldjson_playlist(page, "Apple Music")
-    return {"platform": "Apple Music", "playlistTitle": pl_title, "songs": songs[:100]}
+    return {"platform": "Apple Music", "playlistTitle": pl_title, "songs": songs[:1000]}
 
 
 def _extract_jiosaavn_source(url: str):
@@ -1456,7 +1648,7 @@ def _extract_jiosaavn_source(url: str):
             if clean and clean.lower() not in seen:
                 seen.add(clean.lower())
                 songs.append({"title": clean, "artist": "", "duration": 190})
-    return {"platform": "JioSaavn", "playlistTitle": pl_title, "songs": songs[:100]}
+    return {"platform": "JioSaavn", "playlistTitle": pl_title, "songs": songs[:1000]}
 
 
 def _parse_song_list_text(raw_text: str):
@@ -1478,7 +1670,7 @@ def _parse_song_list_text(raw_text: str):
             if t_title:
                 out.append({"title": t_title, "artist": t_artist.replace(";", ", "), "duration": t_dur})
         if out:
-            return out[:100]
+            return out[:1000]
 
     # M3U / Plain line-by-line song list
     songs = []
@@ -1506,7 +1698,7 @@ def _parse_song_list_text(raw_text: str):
             songs.append({"title": ln[:idx].strip(), "artist": ln[idx + 4:].strip(), "duration": 190})
         else:
             songs.append({"title": ln, "artist": "", "duration": 190})
-    return songs[:100]
+    return songs[:1000]
 
 
 def parse_transfer_source(url: str = "", raw_text: str = ""):
@@ -1664,7 +1856,7 @@ def match_transfer_batch(items: list):
     clean = [it for it in (items or [])[:15] if isinstance(it, dict)]
     if not clean:
         return []
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=10) as ex:
         return list(ex.map(_match_one_transfer_song, clean))
 
 
