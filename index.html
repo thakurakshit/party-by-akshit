@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://i.scdn.co" crossorigin />
   <link rel="preconnect" href="https://image-cdn-ak.spotifycdn.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=45" />
+  <link rel="stylesheet" href="./styles.css?v=46" />
 </head>
 <body data-theme="cyber-neon" class="no-active-track">
   <!-- Animated Startup Brand Intro (Solid opaque until session resolves so Auth never flashes behind it) -->
@@ -212,10 +212,12 @@
             <div class="opened-playlist-meta">
               <span class="playlist-type-label">PLAYLIST</span>
               <strong id="openedPlaylistTitle">🔥 Haryanvi</strong>
+              <span class="opened-playlist-desc" id="openedPlaylistDesc" hidden></span>
               <span class="playlist-song-count" id="libCount">0 songs</span>
             </div>
           </div>
           <div class="opened-playlist-actions">
+            <button type="button" class="btn btn-ghost btn-sm pl-customize-btn" id="customizePlaylistBtn" title="Edit name, cover, description &amp; song order">✎ Customize</button>
             <button type="button" class="sp-green-play-btn" id="playActivePlaylistBtn" title="Play Playlist">▶</button>
             <button class="link-btn danger-link" id="deleteActivePlaylistBtn" hidden>Delete</button>
           </div>
@@ -726,6 +728,47 @@
     </div>
   </dialog>
 
+  <!-- Modal: Spotify-Style Playlist Customizer -->
+  <dialog class="modal" id="editPlaylistModal">
+    <div class="modal-card modal-edit-playlist">
+      <div class="modal-head">
+        <h2>Edit Playlist Details</h2>
+        <button class="modal-close" data-close="editPlaylistModal">&times;</button>
+      </div>
+      <form id="editPlaylistForm" class="modal-body">
+        <div class="edit-pl-hero">
+          <div class="edit-pl-cover-preview" id="editPlCoverPreview">🎵</div>
+          <div class="edit-pl-cover-controls">
+            <div class="edit-pl-cover-btns">
+              <label class="btn btn-ghost btn-sm edit-pl-upload-lbl" for="editPlCoverFileInput">Choose Cover Photo</label>
+              <input type="file" id="editPlCoverFileInput" accept="image/*" hidden />
+              <button type="button" class="btn btn-ghost btn-sm" id="editPlRemoveCoverBtn">Remove</button>
+            </div>
+            <input type="url" id="editPlCoverUrlInput" placeholder="Or paste cover image URL (https://...)" />
+          </div>
+        </div>
+        <label class="field-block">
+          <span>Playlist Name</span>
+          <input type="text" id="editPlNameInput" placeholder="Playlist name..." maxlength="60" required />
+        </label>
+        <label class="field-block">
+          <span>Description (optional)</span>
+          <textarea id="editPlDescInput" rows="2" maxlength="180" placeholder="Add an optional description for your playlist..."></textarea>
+        </label>
+        <div class="edit-pl-songs-head">
+          <span>Song Order &amp; Covers (<strong id="editPlSongsCount">0</strong>)</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="editPlFixCoversBtn">✨ Fix Song Covers</button>
+        </div>
+        <div class="edit-pl-tracks-list" id="editPlTracksList"></div>
+        <div class="modal-foot" style="padding:12px 0 0; border:none;">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost" data-close="editPlaylistModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="saveEditPlaylistBtn">Save Details</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <!-- Modal: Spotify-Style Add to Playlist Picker -->
   <dialog class="modal" id="addToPlaylistModal">
     <div class="modal-card modal-compact">
@@ -991,6 +1034,6 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=45"></script>
+  <script type="module" src="./src/app.js?v=47"></script>
 </body>
 </html>

@@ -1425,7 +1425,7 @@ def _spotify_pathfinder_playlist(sp_id: str, access_token: str, max_songs: int =
                 "title": t_title,
                 "artist": artists.replace("\xa0", " ").strip(),
                 "duration": t_dur,
-                "thumbnail": cov or pl_cover,
+                "thumbnail": cov,
             })
 
         offset += len(items)
@@ -1496,7 +1496,7 @@ def _extract_spotify_source(url: str):
         covers = [""] * len(uris)
         try:
             with ThreadPoolExecutor(max_workers=12) as ex:
-                covers = list(ex.map(_spotify_track_cover, uris[:45])) + [""] * max(0, len(uris) - 45)
+                covers = list(ex.map(_spotify_track_cover, uris))
         except Exception:
             pass
         for tr, cov in zip(raw_tracks, covers):
@@ -1508,7 +1508,7 @@ def _extract_spotify_source(url: str):
                     "title": t_title,
                     "artist": t_artist,
                     "duration": t_dur,
-                    "thumbnail": cov or pl_cover,
+                    "thumbnail": cov,
                 })
     return {
         "platform": "Spotify",
@@ -1742,6 +1742,43 @@ def _match_one_transfer_song(item: dict):
     if not title and not vid:
         return {"matched": False, "title": title, "artist": artist}
 
+
+def _fix_one_track_cover(item: dict):
+    tid = (item.get("id") or "").strip()
+    title = (item.get("title") or "").strip()
+    artist = (item.get("artist") or "").strip()
+    exclude_thumb = (item.get("excludeThumb") or "").strip()
+    if not tid or not title:
+        return {"id": tid, "thumbnail": ""}
+    first_artist = artist.split(",")[0].strip() if artist else ""
+    query = f"{title} {first_artist}".strip() if first_artist else title
+    try:
+        for hit in search_jiosaavn(query, limit=2) or []:
+            thumb = (hit.get("thumbnail") or "").strip()
+            if thumb and thumb != exclude_thumb:
+                return {"id": tid, "thumbnail": thumb}
+    except Exception:
+        pass
+    try:
+        alt = find_embeddable_alternative(query)
+        if alt:
+            thumb = (alt.get("thumbnail") or "").strip() or (
+                f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg" if alt.get("videoId") else ""
+            )
+            if thumb and thumb != exclude_thumb:
+                return {"id": tid, "thumbnail": thumb}
+    except Exception:
+        pass
+    return {"id": tid, "thumbnail": ""}
+
+
+def fix_tracks_covers_batch(items: list):
+    clean = [it for it in (items or []) if isinstance(it, dict)][:60]
+    if not clean:
+        return []
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        return list(ex.map(_fix_one_track_cover, clean))
+
     if vid and is_video_embeddable(vid):
         return {
             "matched": True,
@@ -1785,6 +1822,43 @@ def _match_one_transfer_song(item: dict):
             "thumbnail": sp_thumb or alt.get("thumbnail") or f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg",
         }
     return {"matched": False, "title": title, "artist": artist}
+
+
+def _fix_one_track_cover(item: dict):
+    tid = (item.get("id") or "").strip()
+    title = (item.get("title") or "").strip()
+    artist = (item.get("artist") or "").strip()
+    exclude_thumb = (item.get("excludeThumb") or "").strip()
+    if not tid or not title:
+        return {"id": tid, "thumbnail": ""}
+    first_artist = artist.split(",")[0].strip() if artist else ""
+    query = f"{title} {first_artist}".strip() if first_artist else title
+    try:
+        for hit in search_jiosaavn(query, limit=2) or []:
+            thumb = (hit.get("thumbnail") or "").strip()
+            if thumb and thumb != exclude_thumb:
+                return {"id": tid, "thumbnail": thumb}
+    except Exception:
+        pass
+    try:
+        alt = find_embeddable_alternative(query)
+        if alt:
+            thumb = (alt.get("thumbnail") or "").strip() or (
+                f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg" if alt.get("videoId") else ""
+            )
+            if thumb and thumb != exclude_thumb:
+                return {"id": tid, "thumbnail": thumb}
+    except Exception:
+        pass
+    return {"id": tid, "thumbnail": ""}
+
+
+def fix_tracks_covers_batch(items: list):
+    clean = [it for it in (items or []) if isinstance(it, dict)][:60]
+    if not clean:
+        return []
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        return list(ex.map(_fix_one_track_cover, clean))
 
 
 _LYRICS_CACHE = {}
@@ -2184,6 +2258,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 results = match_transfer_batch(body.get("items") or [])
+                self._send_json(200, {"results": results})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/tracks/fix-covers":
+            user = _get_user_for_token(self._bearer_token())
+            if not user:
+                self._send_json(401, {"error": "Sign in required"})
+                return
+            try:
+                body = self._read_json_body()
+                results = fix_tracks_covers_batch(body.get("items") or [])
                 self._send_json(200, {"results": results})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
