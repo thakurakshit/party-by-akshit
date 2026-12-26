@@ -708,6 +708,14 @@ async function startOrPlayTrack(track, { forceFull = false } = {}) {
   }
   const prevId = state.lastSnapshot?.activeTrack?.id;
   if (prevId && prevId !== track.id) state.historyIds.push(prevId);
+  const activeCrateId = state.settings.activeCrateId;
+  if (activeCrateId && activeCrateId !== 'all' && (track.crateIds || []).includes(activeCrateId)) {
+    touchCrateLastUsed(activeCrateId, true).then(() => {
+      renderCrates();
+      renderHomeDashboard();
+      pushSharedState();
+    });
+  }
   const nextUp = pickNextTrack(track.id, false);
   updatePlayingRowHighlight(track.id);
   await engine.playTrackImmediately(track, { forceFull, cueNextTrack: nextUp });
@@ -938,8 +946,7 @@ function renderAddToPlaylistList() {
   list.innerHTML = '';
   if (!track) return;
 
-  for (const crate of state.crates) {
-    if (crate.id === 'crate_demos') continue;
+  for (const crate of getOrderedCrates()) {
     const isIn = (track.crateIds || []).includes(crate.id);
     const count = state.tracks.filter((t) => (t.crateIds || []).includes(crate.id)).length;
 
@@ -957,6 +964,7 @@ function renderAddToPlaylistList() {
         showToast(`Removed from "${crate.name}"`);
       } else {
         set.add(crate.id);
+        await touchCrateLastUsed(crate.id, true);
         showToast(`Saved to "${crate.name}"`);
       }
       track.crateIds = Array.from(set);
@@ -967,6 +975,7 @@ function renderAddToPlaylistList() {
       pushSharedState();
       renderAddToPlaylistList();
       renderCrates();
+      renderHomeDashboard();
       renderTrackList();
     };
     list.appendChild(btn);
@@ -1213,6 +1222,29 @@ function renderSearchBrowsePage() {
   });
 }
 
+function getOrderedCrates() {
+  const visible = state.crates.filter((c) => c.id !== 'crate_demos');
+  return visible
+    .map((c, idx) => ({ c, idx }))
+    .sort((a, b) => {
+      const diff = (Number(b.c.lastUsedAt) || 0) - (Number(a.c.lastUsedAt) || 0);
+      return diff !== 0 ? diff : a.idx - b.idx;
+    })
+    .map((x) => x.c);
+}
+
+async function touchCrateLastUsed(crateId, persist = true) {
+  if (!crateId || crateId === 'all' || crateId === 'crate_demos') return;
+  const crate = state.crates.find((c) => c.id === crateId);
+  if (!crate) return;
+  crate.lastUsedAt = Date.now();
+  if (persist) {
+    try {
+      await saveCrate(crate);
+    } catch (_) {}
+  }
+}
+
 function renderCrates() {
   const container = $('cratesList');
   container.innerHTML = '';
@@ -1234,8 +1266,7 @@ function renderCrates() {
     renderCard({ id: 'all', name: 'Liked & All Mix', tracksInCrate: state.tracks });
   }
 
-  for (const crate of state.crates) {
-    if (crate.id === 'crate_demos') continue;
+  for (const crate of getOrderedCrates()) {
     const isPreset = PRESET_CRATE_IDS.has(crate.id);
     if (state.libFilter === 'presets' && !isPreset) continue;
     if (state.libFilter === 'custom' && isPreset) continue;
@@ -1252,10 +1283,11 @@ function renderHomeDashboard() {
     btn.classList.toggle('active', btn.dataset.homechip === state.homeFilter);
   });
 
-  // Top 2x4 Quick Grid (Playlists + top tracks)
+  // Top 2x4 Quick Grid (Most recently used Playlists + top tracks)
   const quickGrid = $('homeQuickGrid');
   quickGrid.innerHTML = '';
-  const quickCrates = state.crates.filter((c) => c.id !== 'crate_demos').slice(0, 6);
+  const orderedCrates = getOrderedCrates();
+  const quickCrates = orderedCrates.slice(0, 6);
   const quickEntries = [
     { kind: 'crate', id: 'all', label: 'Liked & All Mix', thumb: '', liked: true },
     ...quickCrates.map((c) => {
@@ -1290,7 +1322,7 @@ function renderHomeDashboard() {
   // Made For <User> Daily Mixes (01..04)
   const dailyGrid = $('homeDailyMixGrid');
   dailyGrid.innerHTML = '';
-  const visibleCrates = state.crates.filter((c) => c.id !== 'crate_demos');
+  const visibleCrates = orderedCrates;
   const filterPoolCrates = state.homeFilter !== 'all'
     ? visibleCrates.filter((c) => c.id === state.homeFilter)
     : visibleCrates;
@@ -1364,6 +1396,7 @@ function setMobileTab(tab) {
 async function selectCrate(crateId, openDetail = true) {
   state.settings.activeCrateId = crateId;
   if (openDetail) {
+    await touchCrateLastUsed(crateId, true);
     setCenterView('playlist');
     if (document.body.dataset.mobTab === 'library') {
       setMobileTab('home');
@@ -1390,9 +1423,16 @@ function renderTrackList() {
     : (activeCrate?.name || 'Playlist');
   $('openedPlaylistTitle').textContent = titleText;
   $('npPanelCrate').textContent = titleText;
+  const descEl = $('openedPlaylistDesc');
+  const descText = activeCrate?.description ? String(activeCrate.description).trim() : '';
+  if (descEl) {
+    descEl.textContent = descText;
+    descEl.hidden = !descText || state.settings.activeCrateId === 'all';
+  }
   $('libCount').textContent = `${filteredLib.length} ${filteredLib.length === 1 ? 'song' : 'songs'}`;
 
   const coverEl = $('openedPlaylistCover');
+  const canCustomize = Boolean(activeCrate && state.settings.activeCrateId !== 'all');
   const firstCover = activeCrate?.cover || filteredLib[0]?.thumbnail || '';
   if (state.settings.activeCrateId === 'all') {
     coverEl.style.backgroundImage = '';
@@ -1407,6 +1447,18 @@ function renderTrackList() {
     coverEl.style.background = '';
     coverEl.style.backgroundImage = '';
     coverEl.textContent = '🎵';
+  }
+  coverEl.classList.toggle('is-editable', canCustomize);
+  coverEl.onclick = canCustomize ? () => openEditPlaylistModal(activeCrate.id) : null;
+
+  const customizeBtn = $('customizePlaylistBtn');
+  if (customizeBtn) {
+    customizeBtn.hidden = !canCustomize;
+    customizeBtn.onclick = canCustomize ? () => openEditPlaylistModal(activeCrate.id) : null;
+  }
+
+  if (canCustomize && filteredLib.length > 0) {
+    autoRepairPlaylistTrackCovers(activeCrate, filteredLib);
   }
 
   const delBtn = $('deleteActivePlaylistBtn');
@@ -1429,12 +1481,20 @@ function renderTrackList() {
     return;
   }
 
+  const hideDupPlCover = Boolean(
+    activeCrate?.cover &&
+    filteredLib.filter((t) => t.thumbnail === activeCrate.cover).length > 1
+  );
+
   for (const track of filteredLib) {
-    container.appendChild(buildTrackRow(track, { activeId }));
+    container.appendChild(buildTrackRow(track, {
+      activeId,
+      ignoreThumb: hideDupPlCover ? activeCrate.cover : '',
+    }));
   }
 }
 
-function buildTrackRow(track, { activeId, badgeText = null, isQueueView = false }) {
+function buildTrackRow(track, { activeId, badgeText = null, isQueueView = false, ignoreThumb = '' }) {
   const row = document.createElement('div');
   row.className = `track-row ${track.id === activeId ? 'playing' : ''}`;
   row.dataset.trackId = track.id;
@@ -1443,8 +1503,9 @@ function buildTrackRow(track, { activeId, badgeText = null, isQueueView = false 
   const playBtn = document.createElement('button');
   playBtn.className = 'track-play-btn';
   playBtn.title = 'Play now';
-  if (track.thumbnail) {
-    playBtn.style.backgroundImage = `url(${track.thumbnail})`;
+  const rowThumb = track.thumbnail && track.thumbnail !== ignoreThumb ? track.thumbnail : '';
+  if (rowThumb) {
+    playBtn.style.backgroundImage = `url(${rowThumb})`;
     playBtn.style.backgroundSize = 'cover';
     playBtn.style.backgroundPosition = 'center';
     playBtn.innerHTML = '';
@@ -2623,7 +2684,7 @@ function bindEvents() {
     e.preventDefault();
     const raw = $('newPlaylistNameInput').value.trim();
     if (!raw) return;
-    const crate = { id: uid('crate'), name: `${state.selectedPlaylistEmoji} ${raw}` };
+    const crate = { id: uid('crate'), name: `${state.selectedPlaylistEmoji} ${raw}`, lastUsedAt: Date.now() };
     await saveCrate(crate);
     state.crates.push(crate);
 
@@ -2649,6 +2710,89 @@ function bindEvents() {
     pushSharedState();
     showToast(`Created playlist "${crate.name}"`);
   };
+
+  $('editPlCoverUrlInput')?.addEventListener('input', (e) => {
+    setEditPlCoverPreview(e.target.value.trim());
+  });
+  $('editPlRemoveCoverBtn')?.addEventListener('click', () => {
+    if ($('editPlCoverUrlInput')) $('editPlCoverUrlInput').value = '';
+    setEditPlCoverPreview('');
+  });
+  $('editPlCoverFileInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await resizeSquareImageFile(file, 320, 0.82);
+      if ($('editPlCoverUrlInput')) $('editPlCoverUrlInput').value = dataUrl;
+      setEditPlCoverPreview(dataUrl);
+    } catch {
+      showToast('Could not read that image file.');
+    }
+  });
+  $('editPlFixCoversBtn')?.addEventListener('click', async () => {
+    const crate = state.crates.find((c) => c.id === editPlState.crateId);
+    if (!crate) return;
+    const tracksInDraft = editPlState.trackIds
+      .map((id) => state.tracks.find((t) => t.id === id))
+      .filter(Boolean);
+    const btn = $('editPlFixCoversBtn');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Fixing covers...';
+    try {
+      const fixedCount = await repairPlaylistTrackCovers(crate, tracksInDraft, { silent: false, force: true });
+      renderEditPlTracksList();
+      if (fixedCount === 0) {
+        showToast('All songs in this playlist already have artwork.');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
+  });
+  $('editPlaylistForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const crate = state.crates.find((c) => c.id === editPlState.crateId);
+    if (!crate) return;
+    const newName = $('editPlNameInput')?.value.trim();
+    if (!newName) {
+      showToast('Please enter a playlist name.');
+      return;
+    }
+    const newDesc = $('editPlDescInput')?.value.trim() || '';
+    const newCover = $('editPlCoverUrlInput')?.value.trim() || '';
+    const oldOrder = Array.isArray(crate.trackIds) ? crate.trackIds : [];
+    const oldTracks = getOrderedPlaylistTracks(crate);
+    const keptSet = new Set(editPlState.trackIds);
+
+    crate.name = newName;
+    crate.description = newDesc;
+    crate.cover = newCover;
+    crate.trackIds = [...editPlState.trackIds];
+    crate.lastUsedAt = Date.now();
+    await saveCrate(crate);
+
+    // Unlink any songs removed inside the editor from this playlist
+    for (const tr of oldTracks) {
+      if (!keptSet.has(tr.id)) {
+        const nextIds = (tr.crateIds || []).filter((cid) => cid !== crate.id);
+        tr.crateIds = nextIds;
+        await saveTrack(tr);
+      }
+    }
+    if (oldOrder.length === 0 && editPlState.trackIds.length > 0) {
+      crate.trackIds = [...editPlState.trackIds];
+      await saveCrate(crate);
+    }
+
+    $('editPlaylistModal')?.close();
+    renderCrates();
+    renderTrackList();
+    renderHomeDashboard();
+    await pushSharedState();
+    showToast(`Saved "${crate.name}"`);
+  });
 
 // Add Music & Playlist Transfer Modals
   $('openAddMusicBtn').onclick = () => {
@@ -2794,8 +2938,7 @@ function switchTransferTab(mode) {
 function populateTransferTargetSelect(suggestedName = '') {
   const sel = $('transferTargetCrateSelect');
   sel.innerHTML = '<option value="__new__">+ Create New Playlist</option>';
-  for (const crate of state.crates) {
-    if (crate.id === 'crate_demos') continue;
+  for (const crate of getOrderedCrates()) {
     const opt = document.createElement('option');
     opt.value = crate.id;
     opt.textContent = crate.name;
@@ -2934,6 +3077,7 @@ async function handleTransferStart() {
         name: `🎶 ${cleanName}`,
         cover: state.transfer.playlistCover || '',
         trackIds: [],
+        lastUsedAt: Date.now(),
       };
       await saveCrate(targetCrate);
       state.crates.push(targetCrate);
@@ -2942,8 +3086,11 @@ async function handleTransferStart() {
     } else {
       targetCrate = state.crates.find((c) => c.id === targetCrateId) || null;
       targetCrateName = targetCrate?.name || 'Playlist';
-      if (targetCrate && !targetCrate.cover && state.transfer.playlistCover) {
-        targetCrate.cover = state.transfer.playlistCover;
+      if (targetCrate) {
+        targetCrate.lastUsedAt = Date.now();
+        if (!targetCrate.cover && state.transfer.playlistCover) {
+          targetCrate.cover = state.transfer.playlistCover;
+        }
         await saveCrate(targetCrate);
       }
     }
@@ -2980,7 +3127,8 @@ async function handleTransferStart() {
           (m.videoId && t.videoId === m.videoId)
         );
         if (existing) {
-          if (m.thumbnail && !existing.thumbnail) {
+          const plCover = targetCrate?.cover || state.transfer.playlistCover || '';
+          if (m.thumbnail && m.thumbnail !== plCover && (!existing.thumbnail || existing.thumbnail === plCover)) {
             existing.thumbnail = m.thumbnail;
           }
           const set = new Set(existing.crateIds || []);
@@ -3125,7 +3273,7 @@ function applyAvatarBox(el, avatarUrl, fallbackText = 'A') {
   }
 }
 
-function resizeAvatarFile(file) {
+function resizeSquareImageFile(file, size = 160, quality = 0.82) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = reject;
@@ -3133,7 +3281,6 @@ function resizeAvatarFile(file) {
       const img = new Image();
       img.onerror = reject;
       img.onload = () => {
-        const size = 160;
         const canvas = document.createElement('canvas');
         canvas.width = size;
         canvas.height = size;
@@ -3142,12 +3289,175 @@ function resizeAvatarFile(file) {
         const sx = (img.width - minDim) / 2;
         const sy = (img.height - minDim) / 2;
         ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
   });
+}
+
+function resizeAvatarFile(file) {
+  return resizeSquareImageFile(file, 160, 0.82);
+}
+
+const editPlState = { crateId: '', trackIds: [] };
+const coverRepairAttemptedCrates = new Set();
+
+function getOrderedPlaylistTracks(crate) {
+  if (!crate) return [];
+  const raw = state.tracks.filter((t) => (t.crateIds || []).includes(crate.id));
+  const order = Array.isArray(crate.trackIds) ? crate.trackIds : [];
+  if (!order.length) return raw;
+  const orderMap = new Map(order.map((id, i) => [id, i]));
+  return [...raw].sort((a, b) => {
+    const ia = orderMap.has(a.id) ? orderMap.get(a.id) : Number.MAX_SAFE_INTEGER;
+    const ib = orderMap.has(b.id) ? orderMap.get(b.id) : Number.MAX_SAFE_INTEGER;
+    return ia - ib;
+  });
+}
+
+function setEditPlCoverPreview(url) {
+  const el = $('editPlCoverPreview');
+  if (!el) return;
+  if (url) {
+    el.style.backgroundImage = `url(${url})`;
+    el.textContent = '';
+  } else {
+    el.style.backgroundImage = '';
+    el.textContent = '🎵';
+  }
+}
+
+function renderEditPlTracksList() {
+  const list = $('editPlTracksList');
+  if (!list) return;
+  const tracksMap = new Map(state.tracks.map((t) => [t.id, t]));
+  const items = editPlState.trackIds.map((id) => tracksMap.get(id)).filter(Boolean);
+  editPlState.trackIds = items.map((t) => t.id);
+  if ($('editPlSongsCount')) $('editPlSongsCount').textContent = String(items.length);
+  list.innerHTML = '';
+  if (!items.length) {
+    list.innerHTML = '<div class="empty-inline" style="padding:10px;opacity:0.7;">No songs in this playlist yet.</div>';
+    return;
+  }
+  const crate = state.crates.find((c) => c.id === editPlState.crateId);
+  items.forEach((tr, idx) => {
+    const row = document.createElement('div');
+    row.className = 'edit-pl-track-row';
+    const showThumb = tr.thumbnail && tr.thumbnail !== crate?.cover ? tr.thumbnail : '';
+    row.innerHTML = `
+      <div class="edit-pl-track-thumb"${showThumb ? ` style="background-image:url('${showThumb.replace(/'/g, '%27')}')"` : ''}>${showThumb ? '' : '🎵'}</div>
+      <div class="edit-pl-track-info">
+        <strong></strong>
+        <span></span>
+      </div>
+      <div class="edit-pl-track-actions">
+        <button type="button" class="edit-pl-mini-btn" data-act="up" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="edit-pl-mini-btn" data-act="down" title="Move down" ${idx === items.length - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="edit-pl-mini-btn danger" data-act="remove" title="Remove from playlist">✕</button>
+      </div>
+    `;
+    row.querySelector('.edit-pl-track-info strong').textContent = tr.title || 'Untitled';
+    row.querySelector('.edit-pl-track-info span').textContent = tr.artist || 'Unknown artist';
+    row.querySelector('[data-act="up"]').onclick = () => {
+      if (idx <= 0) return;
+      const arr = editPlState.trackIds;
+      [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+      renderEditPlTracksList();
+    };
+    row.querySelector('[data-act="down"]').onclick = () => {
+      if (idx >= items.length - 1) return;
+      const arr = editPlState.trackIds;
+      [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+      renderEditPlTracksList();
+    };
+    row.querySelector('[data-act="remove"]').onclick = () => {
+      editPlState.trackIds.splice(idx, 1);
+      renderEditPlTracksList();
+    };
+    list.appendChild(row);
+  });
+}
+
+function openEditPlaylistModal(crateId) {
+  const crate = state.crates.find((c) => c.id === crateId);
+  if (!crate || crate.id === 'all') return;
+  editPlState.crateId = crate.id;
+  editPlState.trackIds = getOrderedPlaylistTracks(crate).map((t) => t.id);
+  if ($('editPlNameInput')) $('editPlNameInput').value = crate.name || '';
+  if ($('editPlDescInput')) $('editPlDescInput').value = crate.description || '';
+  if ($('editPlCoverUrlInput')) $('editPlCoverUrlInput').value = crate.cover || '';
+  setEditPlCoverPreview(crate.cover || '');
+  renderEditPlTracksList();
+  $('editPlaylistModal')?.showModal();
+}
+
+async function repairPlaylistTrackCovers(crate, tracksList, { silent = true, force = false } = {}) {
+  if (!crate || !Array.isArray(tracksList) || !tracksList.length) return 0;
+  const plCover = (crate.cover || '').trim();
+  const candidates = tracksList.filter((t) => {
+    const thumb = (t.thumbnail || '').trim();
+    return !thumb || (plCover && thumb === plCover);
+  });
+  if (!candidates.length) return 0;
+  const batchCap = force ? 180 : 120;
+  const targets = candidates.slice(0, batchCap);
+  let fixedCount = 0;
+
+  for (let i = 0; i < targets.length; i += 30) {
+    const slice = targets.slice(i, i + 30);
+    try {
+      const res = await fetch('/api/tracks/fix-covers', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          items: slice.map((t) => ({
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            excludeThumb: plCover,
+          })),
+        }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const map = new Map((data.results || []).map((r) => [r.id, (r.thumbnail || '').trim()]));
+      for (const tr of slice) {
+        const nextThumb = map.get(tr.id);
+        if (nextThumb && nextThumb !== plCover && nextThumb !== tr.thumbnail) {
+          tr.thumbnail = nextThumb;
+          await saveTrack(tr);
+          fixedCount += 1;
+        }
+      }
+    } catch {
+      // Ignore transient offline/rate failures
+    }
+  }
+
+  if (fixedCount > 0) {
+    await pushSharedState();
+    renderCrates();
+    renderTrackList();
+    renderHomeDashboard();
+    if (!silent) {
+      showToast(`Fixed covers for ${fixedCount} song${fixedCount === 1 ? '' : 's'}!`);
+    }
+  }
+  return fixedCount;
+}
+
+function autoRepairPlaylistTrackCovers(crate, tracksList) {
+  if (!crate || crate.id === 'all' || coverRepairAttemptedCrates.has(crate.id)) return;
+  const plCover = (crate.cover || '').trim();
+  const brokenCount = tracksList.filter((t) => {
+    const thumb = (t.thumbnail || '').trim();
+    return !thumb || (plCover && thumb === plCover);
+  }).length;
+  if (brokenCount === 0) return;
+  coverRepairAttemptedCrates.add(crate.id);
+  repairPlaylistTrackCovers(crate, tracksList, { silent: true, force: false });
 }
 
 function renderAccountProfileUI() {
