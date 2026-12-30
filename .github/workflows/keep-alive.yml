@@ -2,7 +2,8 @@ name: Keep Render Website Awake
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Off-minute 10-min schedule avoids :00/:05 GitHub Actions queue spikes
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -12,16 +13,17 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - name: Ping Party By Akshit on Render
         run: |
-          for i in 1 2 3; do
-            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 35 "https://party-by-akshit.onrender.com/api/auth/info" || echo "000")
+          for i in $(seq 1 15); do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "https://party-by-akshit.onrender.com/api/auth/info" || echo "000")
             echo "Attempt $i -> HTTP $code"
             if [ "$code" = "200" ]; then
               exit 0
             fi
-            sleep 5
+            sleep 10
           done
+          echo "Website did not recover to HTTP 200 within 15 attempts."
           exit 1
