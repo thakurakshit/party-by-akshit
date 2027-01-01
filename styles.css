@@ -1034,9 +1034,14 @@ html, body {
 .playlist-detail-view {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.playlist-detail-view[hidden] {
+  display: none;
 }
 .opened-playlist-bar {
   display: flex;
@@ -1739,12 +1744,11 @@ html, body {
 .tab-btn.active { background: var(--bg-elevated); color: var(--text-main); }
 
 .track-list {
-  flex: 1;
-  overflow-y: auto;
+  flex: 0 0 auto;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-right: 4px;
 }
 .track-row {
   display: grid;
@@ -2208,6 +2212,10 @@ dialog.modal::backdrop {
   #homeJumpGrid .mix-card {
     flex: 0 0 116px;
     padding: 8px;
+  }
+  .playlist-detail-view {
+    overflow-y: visible;
+    padding-right: 0;
   }
   .track-list {
     padding-right: 0;
@@ -4066,6 +4074,7 @@ body.no-active-track .bottom-player-bar {
 
 /* Spotify-Style Playlist Detail Hero, Controls & Numbered Table */
 .sp-pl-hero-card {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4263,6 +4272,7 @@ body.no-active-track .bottom-player-bar {
   border-color: var(--accent);
 }
 .sp-pl-table-head {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) 44px auto;
   align-items: center;
@@ -4305,6 +4315,10 @@ body.no-active-track .bottom-player-bar {
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 640px) {
+  .playlist-detail-view {
+    overflow-y: visible;
+    padding-right: 0;
+  }
   .sp-pl-hero-card {
     padding: 10px 11px 12px;
     gap: 10px;

@@ -1742,43 +1742,6 @@ def _match_one_transfer_song(item: dict):
     if not title and not vid:
         return {"matched": False, "title": title, "artist": artist}
 
-
-def _fix_one_track_cover(item: dict):
-    tid = (item.get("id") or "").strip()
-    title = (item.get("title") or "").strip()
-    artist = (item.get("artist") or "").strip()
-    exclude_thumb = (item.get("excludeThumb") or "").strip()
-    if not tid or not title:
-        return {"id": tid, "thumbnail": ""}
-    first_artist = artist.split(",")[0].strip() if artist else ""
-    query = f"{title} {first_artist}".strip() if first_artist else title
-    try:
-        for hit in search_jiosaavn(query, limit=2) or []:
-            thumb = (hit.get("thumbnail") or "").strip()
-            if thumb and thumb != exclude_thumb:
-                return {"id": tid, "thumbnail": thumb}
-    except Exception:
-        pass
-    try:
-        alt = find_embeddable_alternative(query)
-        if alt:
-            thumb = (alt.get("thumbnail") or "").strip() or (
-                f"https://i.ytimg.com/vi/{alt['videoId']}/hqdefault.jpg" if alt.get("videoId") else ""
-            )
-            if thumb and thumb != exclude_thumb:
-                return {"id": tid, "thumbnail": thumb}
-    except Exception:
-        pass
-    return {"id": tid, "thumbnail": ""}
-
-
-def fix_tracks_covers_batch(items: list):
-    clean = [it for it in (items or []) if isinstance(it, dict)][:60]
-    if not clean:
-        return []
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        return list(ex.map(_fix_one_track_cover, clean))
-
     if vid and is_video_embeddable(vid):
         return {
             "matched": True,
