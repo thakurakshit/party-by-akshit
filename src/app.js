@@ -3224,8 +3224,11 @@ async function handleTransferStart() {
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ items: chunk }),
       });
-      const data = await res.json();
-      const results = res.ok ? (data.results || []) : [];
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Match failed (${res.status})`);
+      }
+      const results = data.results || [];
 
       for (const m of results) {
         if (!m?.matched || (!m.videoId && !m.url)) {
